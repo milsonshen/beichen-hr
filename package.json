@@ -1,0 +1,25 @@
+{
+  "name": "beichen-hr",
+  "private": true,
+  "version": "0.1.0",
+  "description": "北辰 HR —— 一体化人力资源系统（P0 平台地基 + P1 招聘到入职主链路）",
+  "workspaces": [
+    "server",
+    "web"
+  ],
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "dev:server": "npm run dev -w server",
+    "dev:web": "npm run dev -w web",
+    "build": "npm run build -w server && npm run build -w web",
+    "start": "npm run start -w server",
+    "db:migrate": "npm run migrate -w server",
+    "db:seed": "npm run seed -w server",
+    "db:reset": "npm run reset -w server",
+    "test": "npm run test -w server",
+    "test:e2e": "node scripts/e2e.mjs"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "^0.6.3"
+  }
+}
