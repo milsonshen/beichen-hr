@@ -14,6 +14,7 @@ export async function migrate(db: Db): Promise<void> {
 
 export async function dropAll(db: Db): Promise<void> {
   const tables = [
+    'message_deliveries', 'offer_templates', 'candidate_tags', 'candidate_attachments',
     'training_lesson_progress', 'training_enrollments', 'training_sessions', 'training_lessons', 'training_courses',
     'okr_checkins', 'okr_key_results', 'okr_objectives', 'okr_cycles',
     'payroll_payslips', 'employee_salaries', 'payroll_runs',

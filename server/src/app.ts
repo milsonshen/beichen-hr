@@ -11,7 +11,9 @@ import { platformRoutes } from './modules/platform.js';
 import { orgRoutes } from './modules/org.js';
 import { employeeRoutes } from './modules/employees.js';
 import { recruitingRoutes } from './modules/recruiting.js';
+import { candidateTagsRoutes } from './modules/candidateTags.js';
 import { offerRoutes } from './modules/offers.js';
+import { messagingRoutes } from './modules/messaging.js';
 import { onboardingRoutes } from './modules/onboarding.js';
 import { aiRoutes } from './modules/ai.js';
 import { workflowRoutes } from './modules/workflowRoutes.js';
@@ -51,6 +53,12 @@ export async function buildApp(db: Db, opts: { logger?: boolean } = {}): Promise
 
   app.setNotFoundHandler((req, reply) => {
     if (req.url.startsWith('/api/')) return reply.code(404).send({ error: { code: 'NOT_FOUND', message: '接口不存在' } });
+    const pathname = req.url.split('?')[0];
+    // 浏览器默认会探测 /favicon.ico：没有就返回 204，不要制造 404 控制台噪音
+    if (pathname === '/favicon.ico') return reply.code(204).send();
+    // 静态资源（带扩展名）缺失时直接 404，绝不回退成 index.html：
+    // 否则浏览器会把 HTML 当作 JS 模块执行，报 “Failed to load module script”。
+    if (/\.[a-z0-9]+$/i.test(pathname)) return reply.code(404).send({ error: { code: 'NOT_FOUND', message: '资源不存在' } });
     if (req.method === 'GET' && fs.existsSync(path.join(webDist, 'index.html')) && (reply as any).sendFile) {
       return (reply as any).sendFile('index.html');
     }
@@ -73,7 +81,9 @@ export async function buildApp(db: Db, opts: { logger?: boolean } = {}): Promise
   await app.register(async (a) => { await orgRoutes(a, db); });
   await app.register(async (a) => { await employeeRoutes(a, db); });
   await app.register(async (a) => { await recruitingRoutes(a, db); });
+  await app.register(async (a) => { await candidateTagsRoutes(a, db); });
   await app.register(async (a) => { await offerRoutes(a, db); });
+  await app.register(async (a) => { await messagingRoutes(a, db); });
   await app.register(async (a) => { await onboardingRoutes(a, db); });
   await app.register(async (a) => { await aiRoutes(a, db); });
   await app.register(async (a) => { await workflowRoutes(a, db); });
@@ -84,7 +94,9 @@ export async function buildApp(db: Db, opts: { logger?: boolean } = {}): Promise
   await app.register(async (a) => { await selfRoutes(a, db); });
 
   if (fs.existsSync(webDist)) {
-    await app.register(fastifyStatic, { root: webDist, prefix: '/', wildcard: false, index: ['index.html'], cacheControl: false });
+    // wildcard:true —— 静态资源在“请求时”按路径读盘，前端重新构建（bundle hash 变化）
+    // 后无需重启后端即可生效；否则新 hash 会被 SPA 回退成 index.html 导致白屏。
+    await app.register(fastifyStatic, { root: webDist, prefix: '/', wildcard: true, index: ['index.html'], cacheControl: false });
   }
 
   return app;

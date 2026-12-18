@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { Db } from '../db/driver.js';
 import { audit, badRequest, conflict, notFound, notify, parseJson, requirePerm, today } from '../lib/util.js';
+import { UPLOAD_BODY_LIMIT, deleteUpload, isParseableName, parseResumeText, readUpload, readUploadText, saveUpload } from '../lib/uploads.js';
 import { mergeCustomFields, parse, paging } from '../lib/validation.js';
 import { getLatestForEntity, getInstance } from '../lib/workflow.js';
 
@@ -196,7 +197,8 @@ export async function recruitingRoutes(app: FastifyInstance, db: Db): Promise<vo
     const rows = (await db.query(
       `SELECT c.*, (SELECT count(*)::int FROM applications a WHERE a.candidate_id=c.id) AS application_count,
               (SELECT a.stage FROM applications a WHERE a.candidate_id=c.id ORDER BY a.applied_at DESC LIMIT 1) AS latest_stage,
-              (SELECT r.title FROM applications a JOIN job_requisitions r ON r.id=a.requisition_id WHERE a.candidate_id=c.id ORDER BY a.applied_at DESC LIMIT 1) AS latest_requisition_title
+              (SELECT r.title FROM applications a JOIN job_requisitions r ON r.id=a.requisition_id WHERE a.candidate_id=c.id ORDER BY a.applied_at DESC LIMIT 1) AS latest_requisition_title,
+              (SELECT count(*)::int FROM candidate_attachments ca WHERE ca.candidate_id=c.id AND ca.tenant_id=c.tenant_id) AS attachment_count
        FROM candidates c WHERE ${where} ORDER BY c.created_at DESC LIMIT $${p2.length - 1} OFFSET $${p2.length}`, p2)).rows.map((c) => ({ ...c, skills: parseJson(c.skills, []), tags: parseJson(c.tags, []), custom: parseJson(c.custom, {}) }));
     return { items: rows, total, page, pageSize };
   });
@@ -204,7 +206,9 @@ export async function recruitingRoutes(app: FastifyInstance, db: Db): Promise<vo
   app.get('/api/candidates/:id', async (req) => {
     const ctx = req.ctx; requirePerm(ctx, 'recruiting:read');
     const { id } = req.params as any;
-    const c = await db.one(`SELECT * FROM candidates WHERE id=$1 AND tenant_id=$2`, [id, ctx.tenantId]);
+    const c = await db.one(
+      `SELECT c.*, (SELECT count(*)::int FROM candidate_attachments ca WHERE ca.candidate_id=c.id AND ca.tenant_id=c.tenant_id) AS attachment_count
+       FROM candidates c WHERE c.id=$1 AND c.tenant_id=$2`, [id, ctx.tenantId]);
     if (!c) throw notFound('候选人');
     const apps = (await db.query(
       `SELECT a.id, a.stage, a.status, a.source, a.applied_at, a.stage_changed_at, a.rejection_reason, r.id AS requisition_id, r.title AS requisition_title, r.req_no, r.status AS requisition_status, o.name AS org_name
@@ -264,6 +268,128 @@ export async function recruitingRoutes(app: FastifyInstance, db: Db): Promise<vo
     await db.query(`DELETE FROM candidates WHERE id=$1 AND tenant_id=$2`, [id, ctx.tenantId]);
     await audit(db, ctx, { action: 'candidate.delete', entityType: 'candidate', entityId: id, summary: `删除候选人「${cur.name}」` });
     return { ok: true };
+  });
+
+  /* ================================================================== 候选人简历附件 */
+  const attachmentSchema = z.object({
+    file_name: z.string().min(1, '文件名不能为空').max(200),
+    mime_type: z.preprocess(nn, z.string().max(120).nullable().optional()),
+    data_base64: z.string().min(1, '附件内容不能为空'),
+    kind: z.enum(['resume', 'portfolio', 'other']).default('resume'),
+  });
+
+  const attachmentFields = `id, candidate_id, kind, file_name, mime_type, size_bytes, sha256, parsed_summary, created_at`;
+
+  app.post('/api/candidates/:id/attachments', { bodyLimit: UPLOAD_BODY_LIMIT }, async (req) => {
+    const ctx = req.ctx; requirePerm(ctx, 'recruiting:write');
+    const { id } = req.params as any;
+    const cand = await db.one(`SELECT id, name FROM candidates WHERE id=$1 AND tenant_id=$2`, [id, ctx.tenantId]);
+    if (!cand) throw notFound('候选人');
+    const body = parse(attachmentSchema, req.body);
+    const saved = await saveUpload({
+      tenantId: ctx.tenantId, fileName: body.file_name, mimeType: body.mime_type,
+      dataBase64: body.data_base64, kind: body.kind,
+    });
+    const row = await db.one(
+      `INSERT INTO candidate_attachments (tenant_id, candidate_id, kind, file_name, stored_name, mime_type, size_bytes, storage_path, sha256, uploaded_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING ${attachmentFields}`,
+      [ctx.tenantId, id, saved.kind, saved.fileName, saved.storedName, saved.mimeType, saved.sizeBytes, saved.storagePath, saved.sha256, ctx.userId]);
+    await audit(db, ctx, {
+      action: 'candidate.attachment.upload', entityType: 'candidate_attachment', entityId: row.id,
+      summary: `上传候选人 ${cand.name} 的附件 ${saved.fileName}`,
+      detail: { candidate_id: id, size_bytes: saved.sizeBytes, kind: saved.kind },
+    });
+    return row;
+  });
+
+  app.get('/api/candidates/:id/attachments', async (req) => {
+    const ctx = req.ctx; requirePerm(ctx, 'recruiting:read');
+    const { id } = req.params as any;
+    const cand = await db.one(`SELECT id FROM candidates WHERE id=$1 AND tenant_id=$2`, [id, ctx.tenantId]);
+    if (!cand) throw notFound('候选人');
+    const items = (await db.query(
+      `SELECT ${attachmentFields} FROM candidate_attachments WHERE candidate_id=$1 AND tenant_id=$2 ORDER BY created_at DESC`,
+      [id, ctx.tenantId])).rows;
+    return { items };
+  });
+
+  app.get('/api/attachments/:id/download', async (req, reply) => {
+    const ctx = req.ctx; requirePerm(ctx, 'recruiting:read');
+    const { id } = req.params as any;
+    const row = await db.one(
+      `SELECT a.*, c.name AS candidate_name FROM candidate_attachments a JOIN candidates c ON c.id=a.candidate_id
+       WHERE a.id=$1 AND a.tenant_id=$2`, [id, ctx.tenantId]);
+    if (!row) throw notFound('附件');
+    const buf = await readUpload(row.storage_path);
+    await audit(db, ctx, {
+      action: 'candidate.attachment.download', entityType: 'candidate_attachment', entityId: row.id,
+      summary: `下载候选人 ${row.candidate_name} 的附件 ${row.file_name}`,
+    });
+    return reply
+      .header('Content-Type', row.mime_type || 'application/octet-stream')
+      .header('Content-Length', String(buf.length))
+      .header('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(row.file_name)}`)
+      .send(buf);
+  });
+
+  /* 附件的「删除 / 解析」两个接口本身没有请求体：单独开一个作用域，
+     放一个宽松的 JSON 解析器 —— 客户端误带 `content-type: application/json` 且 body 为空时，
+     Fastify 默认会直接报 400（FST_ERR_CTP_EMPTY_JSON_BODY），这里统一把空 body 视为 {}。 */
+  await app.register(async (scope) => {
+    scope.addContentTypeParser('application/json', { parseAs: 'string' }, (_req, body, done) => {
+      const text = typeof body === 'string' ? body.trim() : '';
+      if (!text) return done(null, {});
+      try { done(null, JSON.parse(text)); } catch { done(badRequest('请求体不是合法的 JSON')); }
+    });
+
+    scope.delete('/api/attachments/:id', async (req) => {
+      const ctx = req.ctx; requirePerm(ctx, 'recruiting:write');
+      const { id } = req.params as any;
+      const row = await db.one(
+        `SELECT a.*, c.name AS candidate_name FROM candidate_attachments a JOIN candidates c ON c.id=a.candidate_id
+         WHERE a.id=$1 AND a.tenant_id=$2`, [id, ctx.tenantId]);
+      if (!row) throw notFound('附件');
+      await deleteUpload(row.storage_path);
+      await db.query(`DELETE FROM candidate_attachments WHERE id=$1 AND tenant_id=$2`, [id, ctx.tenantId]);
+      await audit(db, ctx, {
+        action: 'candidate.attachment.delete', entityType: 'candidate_attachment', entityId: id,
+        summary: `删除候选人 ${row.candidate_name} 的附件 ${row.file_name}`,
+      });
+      return { ok: true };
+    });
+
+    scope.post('/api/candidates/:id/attachments/:attachmentId/parse', async (req) => {
+      const ctx = req.ctx; requirePerm(ctx, 'recruiting:write');
+      const { id, attachmentId } = req.params as any;
+      const cand = await db.one(`SELECT id, name, skills FROM candidates WHERE id=$1 AND tenant_id=$2`, [id, ctx.tenantId]);
+      if (!cand) throw notFound('候选人');
+      const att = await db.one(
+        `SELECT * FROM candidate_attachments WHERE id=$1 AND candidate_id=$2 AND tenant_id=$3`,
+        [attachmentId, id, ctx.tenantId]);
+      if (!att) throw notFound('附件');
+      if (!isParseableName(att.file_name)) throw badRequest('该格式暂不支持解析');
+      const text = await readUploadText(att.storage_path);
+      const parsed = parseResumeText(text, cand.name);
+      const merged = Array.from(new Set([...(parseJson<string[]>(cand.skills, []) ?? []), ...parsed.skills]));
+      await db.query(`UPDATE candidates SET resume_summary=$3, skills=$4::jsonb, updated_at=now() WHERE id=$1 AND tenant_id=$2`,
+        [id, ctx.tenantId, parsed.summary, JSON.stringify(merged)]);
+      await db.query(`UPDATE candidate_attachments SET parsed_summary=$2 WHERE id=$1 AND tenant_id=$3`,
+        [attachmentId, parsed.summary, ctx.tenantId]);
+      await audit(db, ctx, {
+        action: 'candidate.attachment.parse', entityType: 'candidate_attachment', entityId: attachmentId,
+        summary: `解析候选人 ${cand.name} 的附件 ${att.file_name} 并回填简历摘要`,
+        detail: { skills: parsed.skills },
+      });
+      return {
+        summary: parsed.summary,
+        email: parsed.email,
+        phone: parsed.phone,
+        years_experience: parsed.yearsExperience,
+        education: parsed.education,
+        skills: parsed.skills,
+        candidate_skills: merged,
+      };
+    });
   });
 
   /* ================================================================== 申请 / 招聘流程 */

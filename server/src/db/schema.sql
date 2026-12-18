@@ -454,6 +454,81 @@ CREATE TABLE IF NOT EXISTS offers (
 );
 CREATE INDEX IF NOT EXISTS offers_status_idx ON offers (tenant_id, status);
 
+-- ---------- P1 打磨：候选人附件 / 候选人标签 / Offer 模板 / 消息投递 ----------
+CREATE TABLE IF NOT EXISTS candidate_attachments (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  candidate_id uuid NOT NULL REFERENCES candidates(id) ON DELETE CASCADE,
+  kind text NOT NULL DEFAULT 'resume' CHECK (kind IN ('resume', 'portfolio', 'other')),
+  file_name text NOT NULL,
+  stored_name text NOT NULL,
+  mime_type text NOT NULL DEFAULT 'application/octet-stream',
+  size_bytes int NOT NULL DEFAULT 0,
+  storage_path text NOT NULL,
+  sha256 text,
+  parsed_summary text,
+  uploaded_by uuid REFERENCES users(id),
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS candidate_attachments_cand_idx ON candidate_attachments (tenant_id, candidate_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS candidate_tags (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  name text NOT NULL,
+  color text NOT NULL DEFAULT '#4f46e5',
+  category text NOT NULL DEFAULT 'custom' CHECK (category IN ('skill', 'source', 'level', 'custom')),
+  description text,
+  created_by uuid,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (tenant_id, name)
+);
+CREATE INDEX IF NOT EXISTS candidate_tags_tenant_idx ON candidate_tags (tenant_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS offer_templates (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  name text NOT NULL,
+  job_title text NOT NULL,
+  grade text,
+  salary_monthly int NOT NULL DEFAULT 0,
+  salary_months int NOT NULL DEFAULT 12,
+  bonus_target int NOT NULL DEFAULT 0,
+  employment_type text NOT NULL DEFAULT 'full_time',
+  probation_months int NOT NULL DEFAULT 3,
+  location text,
+  validity_days int NOT NULL DEFAULT 7,
+  body_template text,
+  created_by uuid,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (tenant_id, name)
+);
+CREATE INDEX IF NOT EXISTS offer_templates_tenant_idx ON offer_templates (tenant_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS message_deliveries (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  channel text NOT NULL DEFAULT 'internal' CHECK (channel IN ('internal', 'email', 'sms', 'wecom')),
+  category text NOT NULL DEFAULT 'other',
+  target_type text NOT NULL DEFAULT 'candidate' CHECK (target_type IN ('candidate', 'employee', 'user', 'requisition')),
+  target_id uuid,
+  target_name text,
+  subject text,
+  body text,
+  status text NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'sent', 'failed', 'read')),
+  provider text,
+  error text,
+  source text NOT NULL DEFAULT 'manual',
+  sent_at timestamptz,
+  read_at timestamptz,
+  created_by uuid,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS message_deliveries_idx ON message_deliveries (tenant_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS message_deliveries_status_idx ON message_deliveries (tenant_id, status);
+
 -- ---------- 入职 ----------
 CREATE TABLE IF NOT EXISTS onboarding_cases (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),

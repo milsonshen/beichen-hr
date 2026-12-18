@@ -8,8 +8,10 @@
  *   employee@beichen.demo   陈晨   · 产品经理（employee，仅本人数据）
  */
 import path from 'node:path';
+import fs from 'node:fs';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { createDb, type Db } from './driver.js';
+import { createDb, type Db, ROOT_DIR } from './driver.js';
 import { migrate, dropAll } from './migrate.js';
 import { hashPassword } from '../lib/password.js';
 import { ROLE_SEEDS } from '../lib/permissions.js';
@@ -360,6 +362,112 @@ export async function seedDemo(db: Db): Promise<{ tenantId: string; users: Recor
     bonus_target: 0, annual_salary: 540000, employment_type: 'full_time', probation_months: 3, planned_hire_date: '2027-01-19', location: '上海',
     status: 'sent', offer_letter: '许静怡女士：\n\n我们非常高兴地邀请您加入北辰科技，担任产品设计部「产品经理（AI 方向）」一职。\n\n您的年度现金薪酬为人民币 540,000 元（月薪 36,000 元 × 15 个月），试用期 3 个月，入职日期为 2027 年 1 月 19 日。\n\n期待与你一起定义 AI 时代的 HR 产品。', expires_at: daysAhead(6), sent_at: daysAgo(1), created_by: users.recruiter.id, created_at: daysAgo(3), updated_at: daysAgo(1),
   });
+
+  // ---------- P1 打磨演示数据：标签字典 / Offer 模板 / 消息投递 / 简历附件 ----------
+  try {
+    // 标签字典
+    const tagDefs = [
+      { name: '高潜人才', color: '#4f46e5', category: 'skill', description: '面试评估 5 分及以上，需重点跟进' },
+      { name: '大厂背景', color: '#0891b2', category: 'source', description: '一线大厂背景' },
+      { name: '内推', color: '#059669', category: 'source', description: '由公司员工内推进入流程' },
+      { name: '猎头推荐', color: '#d97706', category: 'source', description: '猎头渠道推荐' },
+      { name: 'AI 背景', color: '#7c3aed', category: 'skill', description: '有大模型 / Agent 相关经历' },
+      { name: '可立即到岗', color: '#dc2626', category: 'level', description: '离职周期 2 周以内' },
+      { name: '重点跟进', color: '#db2777', category: 'custom', description: '本周需要推进下一步动作' },
+      { name: '硕士', color: '#2563eb', category: 'level', description: '硕士及以上学历' },
+    ];
+    for (const t of tagDefs) {
+      await ins(db, 'candidate_tags', {
+        tenant_id: tenantId, name: t.name, color: t.color, category: t.category, description: t.description,
+        created_by: users.recruiter.id, created_at: daysAgo(6), updated_at: daysAgo(6),
+      });
+    }
+    // 给部分候选人补充标签（演示批量打标签与按标签检索）
+    const extraTags: Record<string, string[]> = {
+      lzh: ['高潜人才', '可立即到岗'],
+      hjw: ['高潜人才', '重点跟进'],
+      swt: ['AI 背景', '重点跟进'],
+      csy: ['可立即到岗'],
+      wzh: ['高潜人才'],
+      lxd: ['重点跟进'],
+    };
+    for (const [key, add] of Object.entries(extraTags)) {
+      const merged = Array.from(new Set([...(cands[key].tags as string[] ?? []), ...add]));
+      await db.query('UPDATE candidates SET tags=$2::jsonb WHERE id=$1', [cands[key].id, JSON.stringify(merged)]);
+      cands[key].tags = merged;
+    }
+
+    // Offer 模板
+    const offerTplDefs = [
+      {
+        name: '标准研发岗 Offer', job_title: '高级后端开发工程师', grade: 'P6', salary_monthly: 40000, salary_months: 16, bonus_target: 0,
+        employment_type: 'full_time', probation_months: 3, location: '上海', validity_days: 7,
+        body_template: '{{姓名}} 您好：\n\n我们非常高兴地邀请您加入北辰科技，担任{{职位}}一职。\n\n您的年度现金薪酬为人民币 {{年薪}} 元（月薪 {{月薪}} 元），预计入职日期 {{入职日期}}，本 Offer 自发出之日起 {{有效期}} 天内有效。\n\n期待与您一起，让每一位奋斗者被看见。',
+      },
+      {
+        name: '产品岗 Offer', job_title: '产品经理（AI 方向）', grade: 'P6', salary_monthly: 35000, salary_months: 15, bonus_target: 0,
+        employment_type: 'full_time', probation_months: 3, location: '上海', validity_days: 7,
+        body_template: '{{姓名}} 您好：\n\n我们非常高兴地邀请您加入北辰科技，担任{{职位}}一职。\n\n您的年度现金薪酬为人民币 {{年薪}} 元（月薪 {{月薪}} 元），预计入职日期 {{入职日期}}，本 Offer 自发出之日起 {{有效期}} 天内有效。\n\n期待与你一起定义 AI 时代的 HR 产品。',
+      },
+      {
+        name: '初级岗位 Offer', job_title: '前端开发工程师', grade: 'P5', salary_monthly: 25000, salary_months: 14, bonus_target: 20000,
+        employment_type: 'full_time', probation_months: 3, location: '上海', validity_days: 5,
+        body_template: '{{姓名}} 您好：\n\n我们非常高兴地邀请您加入北辰科技，担任{{职位}}一职。\n\n您的年度现金薪酬为人民币 {{年薪}} 元（月薪 {{月薪}} 元），预计入职日期 {{入职日期}}，本 Offer 自发出之日起 {{有效期}} 天内有效。\n\n期待与您一起成长。',
+      },
+    ];
+    for (const t of offerTplDefs) {
+      await ins(db, 'offer_templates', {
+        tenant_id: tenantId, name: t.name, job_title: t.job_title, grade: t.grade, salary_monthly: t.salary_monthly,
+        salary_months: t.salary_months, bonus_target: t.bonus_target, employment_type: t.employment_type,
+        probation_months: t.probation_months, location: t.location, validity_days: t.validity_days, body_template: t.body_template,
+        created_by: users.recruiter.id, created_at: daysAgo(5), updated_at: daysAgo(5),
+      });
+    }
+
+    // 消息投递记录（覆盖站内 / 邮件 / 短信 / 企微 与 全部状态）
+    const msgDefs: Array<Record<string, any>> = [
+      { channel: 'email', category: 'offer', target_type: 'candidate', target_id: cands.lzh.id, target_name: '刘子豪', subject: 'Offer：高级后端开发工程师', body: '刘子豪先生：我们非常高兴地邀请您加入北辰科技……', status: 'sent', provider: 'local-sim', source: 'offer_batch', sent_at: daysAgo(5), read_at: daysAgo(4), created_at: daysAgo(5) },
+      { channel: 'email', category: 'interview', target_type: 'candidate', target_id: cands.xjy.id, target_name: '许静怡', subject: '面试邀请：业务一面', body: '许静怡女士：恭喜通过简历初筛，请于明天 10:00 参加业务一面……', status: 'sent', provider: 'local-sim', source: 'manual', sent_at: daysAgo(1), created_at: daysAgo(1) },
+      { channel: 'internal', category: 'interview', target_type: 'candidate', target_id: cands.hjw.id, target_name: '黄嘉伟', subject: '技术二面已通过', body: '技术二面 5 分通过，已进入 Offer 环节，请准备审批材料。', status: 'read', provider: 'internal', source: 'manual', sent_at: daysAgo(2), read_at: daysAgo(2), created_at: daysAgo(2) },
+      { channel: 'internal', category: 'requisition', target_type: 'user', target_id: users.manager.id, target_name: '王磊', subject: '招聘需求待分配', body: 'REQ-2026-0003「前端开发工程师」已发布，等待用人部门确认候选人。', status: 'sent', provider: 'internal', source: 'manual', sent_at: daysAgo(3), created_at: daysAgo(3) },
+      { channel: 'sms', category: 'interview', target_type: 'candidate', target_id: cands.swt.id, target_name: '苏婉婷', subject: '面试提醒', body: '【北辰科技】苏婉婷您好，明日 10:00 业务一面，地点 上海·张江中心 A 座 12F 产品会议室。', status: 'sent', provider: 'local-sim', source: 'manual', sent_at: hoursAgo(3), created_at: hoursAgo(3) },
+      { channel: 'sms', category: 'other', target_type: 'candidate', target_id: cands.zzx.id, target_name: '张子轩', subject: '简历已收到', body: '【北辰科技】张子轩您好，我们已收到您的简历，评估后会与您联系。', status: 'failed', provider: 'local-sim', error: '短信网关返回 502，消息未送达', source: 'manual', created_at: daysAgo(4) },
+      { channel: 'wecom', category: 'onboarding', target_type: 'candidate', target_id: cands.lzh.id, target_name: '刘子豪', subject: '入职材料提醒', body: '请在 2026-12-20 前提交身份证、学历证明与离职证明。', status: 'queued', provider: 'local-sim', source: 'manual', created_at: hoursAgo(6) },
+      { channel: 'wecom', category: 'onboarding', target_type: 'employee', target_id: emps['EMP-0016'].id, target_name: '杨帆', subject: '入职引导安排', body: '欢迎加入北辰科技，入职引导与新人培训已排期。', status: 'sent', provider: 'local-sim', source: 'manual', sent_at: daysAgo(1), read_at: daysAgo(1), created_at: daysAgo(1) },
+    ];
+    for (const m of msgDefs) {
+      await ins(db, 'message_deliveries', { tenant_id: tenantId, ...m, created_by: users.recruiter.id });
+    }
+
+    // 简历附件（写入真实文件，保证下载可用）
+    const uploadDir = path.join(ROOT_DIR, 'data', 'uploads', tenantId);
+    fs.mkdirSync(uploadDir, { recursive: true });
+    const attachDefs = [
+      {
+        cand: 'lzh', kind: 'resume', file_name: '刘子豪-简历.txt',
+        content: '刘子豪\n邮箱：lzh@mail.example\n电话：13610000004\n7 年后端研发经验，本科毕业于北京航空航天大学软件工程专业。\n技能：Java、DDD、PostgreSQL、高可用架构、分布式系统。\n现任美团后端技术专家，主导本地生活核心交易系统重构。\n期望职位：高级后端开发工程师。',
+        parsed_summary: '刘子豪（13610000004 / lzh@mail.example）：本科，7 年经验；命中技能 Java、DDD、PostgreSQL、分布式系统。',
+      },
+      {
+        cand: 'swt', kind: 'portfolio', file_name: '苏婉婷-作品集.md',
+        content: '# 苏婉婷 · AI 产品作品集\n\n邮箱：swt@mail.example  电话：13610000006\n\n## 主导项目\n- 大模型客服平台：Agent 编排与效果评估体系\n- 招聘智能体：JD 生成与简历解析\n\n技能：AI 产品、Agent、需求分析、数据分析。5 年经验，硕士（同济大学）。',
+        parsed_summary: '苏婉婷（13610000006 / swt@mail.example）：硕士，5 年经验；命中技能 AI 产品、Agent、需求分析、数据分析。',
+      },
+    ];
+    for (const a of attachDefs) {
+      const stored = `${cands[a.cand].id.slice(0, 8)}-${Date.now()}${path.extname(a.file_name)}`;
+      const abs = path.join(uploadDir, stored);
+      fs.writeFileSync(abs, a.content, 'utf8');
+      await ins(db, 'candidate_attachments', {
+        tenant_id: tenantId, candidate_id: cands[a.cand].id, kind: a.kind, file_name: a.file_name, stored_name: stored,
+        mime_type: a.kind === 'portfolio' ? 'text/markdown' : 'text/plain', size_bytes: Buffer.byteLength(a.content, 'utf8'),
+        storage_path: `data/uploads/${tenantId}/${stored}`, sha256: crypto.createHash('sha256').update(a.content).digest('hex'),
+        parsed_summary: a.parsed_summary, uploaded_by: users.recruiter.id, created_at: daysAgo(3),
+      });
+    }
+  } catch (err) {
+    console.warn('[seed] P1 打磨演示数据写入失败（不影响其余演示数据）:', err);
+  }
 
   // Offer 2 的审批流实例（停在用人部门负责人王磊）
   const wfOffer = await ins(db, 'workflow_instances', {

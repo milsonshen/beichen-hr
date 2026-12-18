@@ -1,7 +1,7 @@
-﻿import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { Db } from '../db/driver.js';
-import { audit, badRequest, conflict, nextDocNo, notFound, notify, parseJson, requirePerm, toDateOnly } from '../lib/util.js';
+import { addDays, audit, badRequest, conflict, nextDocNo, notFound, notify, parseJson, requirePerm, today, toDateOnly, type AuthContext } from '../lib/util.js';
 import { parse, paging } from '../lib/validation.js';
 import { getLatestForEntity, startWorkflow, withdrawInstance } from '../lib/workflow.js';
 import { createOnboardingFromOffer } from '../lib/onboarding.js';
@@ -10,6 +10,121 @@ const nn = (v: any) => (v === '' || v === undefined ? null : v);
 const optStr = (max: number) => z.preprocess(nn, z.string().max(max).nullable().optional());
 const optInt = (min: number, max: number) => z.preprocess(nn, z.coerce.number().int().min(min).max(max).nullable().optional());
 export const OFFER_STATUS_LABEL: Record<string, string> = { draft: '草稿', pending_approval: '审批中', approved: '待发出', rejected: '已驳回', sent: '已发出', accepted: '已接受', declined: '已拒绝', withdrawn: '已撤回' };
+
+/* ======================= Offer 模板 & 批量发放 ======================= */
+
+/** Offer 信件正文支持的占位符 */
+export const OFFER_LETTER_PLACEHOLDERS = ['姓名', '职位', '职级', '月薪', '年薪', '入职日期', '有效期', '公司'] as const;
+
+/** 模板参数校验：salary_monthly ≥ 0；validity_days 1~90；模板名称租户内唯一（由路由层查重） */
+export const offerTemplateSchema = z.object({
+  name: z.string().min(1, '模板名称不能为空').max(60, '模板名称不能超过 60 个字符'),
+  job_title: z.string().min(1, '职位名称不能为空').max(80, '职位名称不能超过 80 个字符'),
+  grade: optStr(20),
+  salary_monthly: z.preprocess((v: any) => (v === '' ? 0 : v), z.coerce.number().int().min(0, '月薪不能小于 0').max(10_000_000, '月薪数值过大')),
+  salary_months: z.coerce.number().int().min(12, '年薪月数不能少于 12').max(24, '年薪月数不能超过 24').default(12),
+  bonus_target: z.preprocess(nn, z.coerce.number().int().min(0, '奖金目标不能小于 0').max(10_000_000, '奖金目标数值过大').default(0)),
+  employment_type: z.enum(['full_time', 'part_time', 'intern', 'dispatch']).default('full_time'),
+  probation_months: z.coerce.number().int().min(0, '试用期月数不能小于 0').max(6, '试用期月数不能超过 6').default(3),
+  location: optStr(80),
+  validity_days: z.coerce.number().int().min(1, '有效期至少 1 天').max(90, '有效期不能超过 90 天').default(7),
+  body_template: optStr(20000),
+});
+
+/**
+ * PATCH 时只取本次显式提交的字段。
+ * 注意：Zod 4 的 .partial() 对带 .default() 的字段仍会套用默认值，
+ * 直接把解析结果整体合并回旧行会把「未提交的字段」重置成默认值。
+ */
+export function pickSubmittedTemplateFields(raw: Record<string, any>, parsed: Record<string, any>): Record<string, any> {
+  const out: Record<string, any> = {};
+  for (const k of Object.keys(offerTemplateSchema.shape)) {
+    if (!(k in raw)) continue;
+    const v = parsed[k];
+    if (v === undefined) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
+/** 批量发放入参校验 */
+export const offerBatchSchema = z.object({
+  template_id: z.preprocess(nn, z.string().uuid('Offer 模板参数不合法').nullable().optional()),
+  requisition_id: z.string().uuid('请选择招聘需求'),
+  candidate_ids: z.array(z.string().uuid('候选人参数不合法')).min(1, '请至少选择一位候选人').max(200, '单次最多批量发放 200 位候选人'),
+  overrides: z.object({
+    job_title: optStr(80),
+    grade: optStr(20),
+    salary_monthly: z.preprocess((v: any) => (v === '' || v === null ? undefined : v), z.coerce.number().int().min(0, '月薪不能小于 0').max(10_000_000, '月薪数值过大').optional()),
+    salary_months: z.preprocess((v: any) => (v === '' || v === null ? undefined : v), z.coerce.number().int().min(12, '年薪月数不能少于 12').max(24, '年薪月数不能超过 24').optional()),
+    bonus_target: z.preprocess((v: any) => (v === '' || v === null ? undefined : v), z.coerce.number().int().min(0, '奖金目标不能小于 0').max(10_000_000, '奖金目标数值过大').optional()),
+    location: optStr(80),
+    planned_hire_date: z.preprocess(nn, z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '预计入职日期格式应为 YYYY-MM-DD').nullable().optional()),
+  }).optional(),
+  send: z.boolean().optional().default(false),
+});
+
+export interface OfferLetterVars {
+  [key: string]: string;
+  姓名: string;
+  职位: string;
+  职级: string;
+  月薪: string;
+  年薪: string;
+  入职日期: string;
+  有效期: string;
+  公司: string;
+}
+
+/** 渲染 Offer 信件正文：把 {{姓名}} 等占位符替换为实际值 */
+export function renderOfferLetter(template: string, vars: Record<string, string>): string {
+  return String(template ?? '').replace(/\{\{\s*(姓名|职位|职级|月薪|年薪|入职日期|有效期|公司)\s*\}\}/g, (_m, key: string) => vars[key] ?? '');
+}
+
+/** 生成占位符取值 */
+export function buildOfferLetterVars(v: {
+  name: string; job_title: string; grade?: string | null; company: string;
+ salary_monthly: number; salary_months: number; bonus_target: number; annual: number;
+ planned_hire_date: string; expires_at: string;
+}): OfferLetterVars {
+  return {
+    姓名: v.name,
+    职位: v.job_title,
+    职级: v.grade || '—',
+    月薪: `${v.salary_monthly.toLocaleString('zh-CN')} 元`,
+    年薪: `${v.annual.toLocaleString('zh-CN')} 元`,
+    入职日期: v.planned_hire_date,
+    有效期: v.expires_at,
+    公司: v.company,
+  };
+}
+
+/** 模板正文为空时的默认 Offer 文案 */
+export function buildDefaultOfferLetter(v: {
+  name: string; job_title: string; grade?: string | null; company: string;
+  salary_monthly: number; salary_months: number; bonus_target: number; annual: number;
+  probation_months: number; planned_hire_date: string; expires_at: string;
+}): string {
+  const bonus = v.bonus_target > 0 ? `，另含年度目标奖金 ${v.bonus_target.toLocaleString('zh-CN')} 元` : '';
+  return [
+    `${v.name}：`,
+    '',
+    `我们非常高兴地邀请您加入${v.company}，担任「${v.job_title}」一职${v.grade ? `（${v.grade}）` : ''}。`,
+    '',
+    `您的年度现金薪酬为人民币 ${v.annual.toLocaleString('zh-CN')} 元（月薪 ${v.salary_monthly.toLocaleString('zh-CN')} 元 × ${v.salary_months} 个月${bonus}），试用期 ${v.probation_months} 个月，入职日期为 ${v.planned_hire_date}。`,
+    '',
+    `本 Offer 自发出之日起有效至 ${v.expires_at}。`,
+    '',
+    '期待与您一起，让每一位奋斗者被看见。',
+  ].join('\n');
+}
+
+/** 需要「任一」权限即可通过 */
+function requireAnyPerm(ctx: AuthContext, perms: string[]): void {
+  if (ctx.permissions.has('*')) return;
+  if (perms.some((p) => ctx.permissions.has(p))) return;
+  requirePerm(ctx, perms[0]);
+}
 
 export async function offerRoutes(app: FastifyInstance, db: Db): Promise<void> {
   app.get('/api/offers', async (req) => {
@@ -219,5 +334,204 @@ export async function offerRoutes(app: FastifyInstance, db: Db): Promise<void> {
     await db.query(`DELETE FROM offers WHERE id=$1 AND tenant_id=$2`, [id, ctx.tenantId]);
     await audit(db, ctx, { action: 'offer.delete', entityType: 'offer', entityId: id, summary: `删除 Offer 草稿 ${cur.offer_no}（${cur.job_title}）` });
     return { ok: true };
+  });
+
+  /* ================================================================== Offer 模板 */
+
+  app.get('/api/offer-templates', async (req) => {
+    const ctx = req.ctx; requireAnyPerm(ctx, ['offer:write', 'recruiting:read']);
+    const items = (await db.query(
+      `SELECT t.*, u.name AS created_by_name FROM offer_templates t LEFT JOIN users u ON u.id=t.created_by
+       WHERE t.tenant_id=$1 ORDER BY t.created_at DESC`, [ctx.tenantId])).rows;
+    return { items };
+  });
+
+  app.post('/api/offer-templates', async (req) => {
+    const ctx = req.ctx; requirePerm(ctx, 'offer:write');
+    const body = parse(offerTemplateSchema, req.body);
+    const name = body.name.trim();
+    const jobTitle = body.job_title.trim();
+    const dup = await db.one(`SELECT id FROM offer_templates WHERE tenant_id=$1 AND name=$2`, [ctx.tenantId, name]);
+    if (dup) throw conflict('模板名称已存在');
+    let row: any;
+    try {
+      row = await db.one(
+        `INSERT INTO offer_templates (tenant_id, name, job_title, grade, salary_monthly, salary_months, bonus_target, employment_type, probation_months, location, validity_days, body_template, created_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
+        [ctx.tenantId, name, jobTitle, body.grade ?? null, body.salary_monthly, body.salary_months, body.bonus_target ?? 0,
+          body.employment_type, body.probation_months, body.location ?? null, body.validity_days, body.body_template ?? null, ctx.userId]);
+    } catch (e: any) {
+      if (e?.code === '23505') throw conflict('模板名称已存在');
+      throw e;
+    }
+    await audit(db, ctx, { action: 'offer.template_create', entityType: 'offer_template', entityId: row.id, summary: `创建 Offer 模板「${row.name}」（${row.job_title}，月薪 ¥${row.salary_monthly}）` });
+    return row;
+  });
+
+  app.patch('/api/offer-templates/:id', async (req) => {
+    const ctx = req.ctx; requirePerm(ctx, 'offer:write');
+    const { id } = req.params as any;
+    const cur = await db.one(`SELECT * FROM offer_templates WHERE id=$1 AND tenant_id=$2`, [id, ctx.tenantId]);
+    if (!cur) throw notFound('Offer 模板');
+    const raw = (req.body ?? {}) as Record<string, any>;
+    const body = parse(offerTemplateSchema.partial(), raw);
+    const m: any = { ...cur };
+    // 只覆盖本次显式提交的字段（避免 partial() 的默认值把未提交的字段重置掉）
+    const patch = pickSubmittedTemplateFields(raw, body as any);
+    for (const [k, v] of Object.entries(patch)) m[k] = v;
+    if (typeof m.name === 'string') m.name = m.name.trim();
+    if (typeof m.job_title === 'string') m.job_title = m.job_title.trim();
+    if (!m.name) throw badRequest('模板名称不能为空');
+    if (!m.job_title) throw badRequest('职位名称不能为空');
+    if (m.name !== cur.name) {
+      const dup = await db.one(`SELECT id FROM offer_templates WHERE tenant_id=$1 AND name=$2 AND id<>$3`, [ctx.tenantId, m.name, id]);
+      if (dup) throw conflict('模板名称已存在');
+    }
+    let row: any;
+    try {
+      row = await db.one(
+        `UPDATE offer_templates SET name=$3, job_title=$4, grade=$5, salary_monthly=$6, salary_months=$7, bonus_target=$8, employment_type=$9, probation_months=$10, location=$11, validity_days=$12, body_template=$13, updated_at=now()
+         WHERE id=$1 AND tenant_id=$2 RETURNING *`,
+        [id, ctx.tenantId, m.name, m.job_title, m.grade ?? null, m.salary_monthly, m.salary_months, m.bonus_target ?? 0,
+          m.employment_type, m.probation_months, m.location ?? null, m.validity_days, m.body_template ?? null]);
+    } catch (e: any) {
+      if (e?.code === '23505') throw conflict('模板名称已存在');
+      throw e;
+    }
+    await audit(db, ctx, { action: 'offer.template_update', entityType: 'offer_template', entityId: id, summary: `更新 Offer 模板「${row.name}」（${row.job_title}）` });
+    return row;
+  });
+
+  app.delete('/api/offer-templates/:id', async (req) => {
+    const ctx = req.ctx; requirePerm(ctx, 'offer:write');
+    const { id } = req.params as any;
+    const cur = await db.one(`SELECT * FROM offer_templates WHERE id=$1 AND tenant_id=$2`, [id, ctx.tenantId]);
+    if (!cur) throw notFound('Offer 模板');
+    await db.query(`DELETE FROM offer_templates WHERE id=$1 AND tenant_id=$2`, [id, ctx.tenantId]);
+    await audit(db, ctx, { action: 'offer.template_delete', entityType: 'offer_template', entityId: id, summary: `删除 Offer 模板「${cur.name}」` });
+    return { ok: true };
+  });
+
+  /* ================================================================== 批量发放 */
+
+  app.post('/api/offers/batch', async (req) => {
+    const ctx = req.ctx; requirePerm(ctx, 'offer:write');
+    const body = parse(offerBatchSchema, req.body);
+    const reqRow = await db.one(`SELECT * FROM job_requisitions WHERE id=$1 AND tenant_id=$2`, [body.requisition_id, ctx.tenantId]);
+    if (!reqRow) throw notFound('招聘需求');
+
+    let tpl: any = null;
+    if (body.template_id) {
+      tpl = await db.one(`SELECT * FROM offer_templates WHERE id=$1 AND tenant_id=$2`, [body.template_id, ctx.tenantId]);
+      if (!tpl) throw notFound('Offer 模板');
+    }
+
+    const tenant = await db.one(`SELECT name FROM tenants WHERE id=$1`, [ctx.tenantId]);
+    const company = tenant?.name ?? '北辰科技';
+    const ov: any = body.overrides || {};
+    const ids: string[] = [...new Set(body.candidate_ids)];
+    // applications 查询占用 $1=tenant_id / $2=requisition_id，候选人查询只占用 $1=tenant_id
+    const ph = ids.map((_, i) => `$${i + 3}`).join(',');
+    const ph2 = ids.map((_, i) => `$${i + 2}`).join(',');
+
+    const appRows = (await db.query(
+      `SELECT a.id, a.candidate_id, a.stage, a.status, c.name AS candidate_name
+       FROM applications a JOIN candidates c ON c.id=a.candidate_id
+       WHERE a.tenant_id=$1 AND a.requisition_id=$2 AND a.candidate_id IN (${ph})`,
+      [ctx.tenantId, body.requisition_id, ...ids])).rows;
+    const appMap = new Map<string, any>(appRows.map((a: any) => [a.candidate_id, a]));
+    const candRows = (await db.query(
+      `SELECT id, name FROM candidates WHERE tenant_id=$1 AND id IN (${ph2})`,
+      [ctx.tenantId, ...ids])).rows;
+    const candMap = new Map<string, string>(candRows.map((c: any) => [c.id, c.name]));
+
+    const reqMin = Number(reqRow.salary_min || 0);
+    const reqMax = Number(reqRow.salary_max || 0);
+    const reqMid = reqMin > 0 && reqMax > 0 ? Math.round((reqMin + reqMax) / 2) : reqMin;
+    const defaultHireDate = toDateOnly(reqRow.expected_onboard_date) || addDays(today(), 30);
+    const validityDays = Number(tpl?.validity_days ?? 7);
+    const expiresAt = new Date(Date.now() + validityDays * 24 * 3600 * 1000).toISOString();
+    const expiresDate = toDateOnly(expiresAt) || today();
+    const year = new Date().getFullYear();
+
+    const created: any[] = [];
+    const failed: Array<{ candidate_id: string; name: string; message: string }> = [];
+
+    for (const candidateId of ids) {
+      const app = appMap.get(candidateId);
+      const name = app?.candidate_name || candMap.get(candidateId) || '（未知候选人）';
+      try {
+        if (!app || app.status !== 'active') throw badRequest('该候选人不在此需求中');
+        const existing = await db.one(
+          `SELECT id, status FROM offers WHERE application_id=$1 AND status NOT IN ('declined','withdrawn','rejected') ORDER BY created_at DESC LIMIT 1`, [app.id]);
+        if (existing) throw conflict(`该候选人已有进行中的 Offer（状态：${OFFER_STATUS_LABEL[existing.status] ?? existing.status}），请先处理后再批量发放`);
+
+        let salaryMonthly = ov.salary_monthly;
+        if (salaryMonthly === null || salaryMonthly === undefined) {
+          const tplSalary = Number(tpl?.salary_monthly || 0);
+          salaryMonthly = tplSalary > 0 ? tplSalary : reqMid;
+        }
+        salaryMonthly = Number(salaryMonthly);
+        if (!salaryMonthly || salaryMonthly <= 0) throw badRequest('未设置月薪，无法生成 Offer，请检查 Offer 模板或招聘需求的薪资区间');
+        const salaryMonths = Number(ov.salary_months ?? tpl?.salary_months ?? 12);
+        const bonusTarget = Number(ov.bonus_target ?? tpl?.bonus_target ?? 0);
+        const jobTitle = String(ov.job_title ?? tpl?.job_title ?? reqRow.title ?? '').trim();
+        if (!jobTitle) throw badRequest('未设置 Offer 职位名称');
+        const grade = ov.grade ?? tpl?.grade ?? reqRow.grade ?? null;
+        const location = ov.location ?? tpl?.location ?? reqRow.location ?? null;
+        const employmentType = tpl?.employment_type ?? reqRow.employment_type ?? 'full_time';
+        const probationMonths = Number(tpl?.probation_months ?? 3);
+        const plannedHireDate = String(ov.planned_hire_date ?? defaultHireDate);
+        const annual = salaryMonthly * salaryMonths + bonusTarget;
+
+        const letterVars = buildOfferLetterVars({
+          name, job_title: jobTitle, grade, company,
+          salary_monthly: salaryMonthly, salary_months: salaryMonths, bonus_target: bonusTarget, annual,
+          planned_hire_date: plannedHireDate, expires_at: expiresDate,
+        });
+        const letter = tpl?.body_template
+          ? renderOfferLetter(tpl.body_template, letterVars)
+          : buildDefaultOfferLetter({
+            name, job_title: jobTitle, grade, company,
+            salary_monthly: salaryMonthly, salary_months: salaryMonths, bonus_target: bonusTarget, annual,
+            probation_months: probationMonths, planned_hire_date: plannedHireDate, expires_at: expiresDate,
+          });
+
+        const offerNo = await nextDocNo(db, ctx.tenantId, 'offers', 'offer_no', `OFFER-${year}`);
+        const row = await db.tx(async (tx) => {
+          const offer = await tx.one(
+            `INSERT INTO offers (tenant_id, offer_no, application_id, candidate_id, requisition_id, position_id, org_unit_id, job_title, grade, salary_monthly, salary_months, bonus_target, annual_salary, employment_type, probation_months, planned_hire_date, location, offer_letter, expires_at, status, sent_at, created_by)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::date,$17,$18,$19,$20,$21,$22) RETURNING *`,
+            [ctx.tenantId, offerNo, app.id, app.candidate_id, reqRow.id, reqRow.position_id, reqRow.org_unit_id, jobTitle, grade,
+              salaryMonthly, salaryMonths, bonusTarget, annual, employmentType, probationMonths, plannedHireDate, location,
+              letter, expiresAt, body.send ? 'sent' : 'draft', body.send ? new Date().toISOString() : null, ctx.userId]);
+          if (app.stage !== 'offer') {
+            await tx.query(`UPDATE applications SET stage='offer', stage_changed_at=now(), updated_at=now() WHERE id=$1`, [app.id]);
+            await tx.query(`INSERT INTO application_events (tenant_id, application_id, type, from_stage, to_stage, note, actor_id) VALUES ($1,$2,'stage_change',$3,'offer',$4,$5)`,
+              [ctx.tenantId, app.id, app.stage, `批量发放 Offer ${offerNo}，自动进入 Offer 阶段`, ctx.userId]);
+          }
+          if (body.send) {
+            const summary = letter.length > 160 ? `${letter.slice(0, 160)}…` : letter;
+            await tx.query(
+              `INSERT INTO message_deliveries (tenant_id, channel, category, target_type, target_id, target_name, subject, body, status, provider, source, sent_at, created_by)
+               VALUES ($1,'email','offer','candidate',$2,$3,$4,$5,'sent','local-sim','offer_batch',now(),$6)`,
+              [ctx.tenantId, app.candidate_id, name, `Offer：${jobTitle}`, summary, ctx.userId]);
+          }
+          return offer;
+        });
+        created.push({ ...row, candidate_name: name, requisition_title: reqRow.title });
+      } catch (e: any) {
+        failed.push({ candidate_id: candidateId, name, message: e?.message || '生成 Offer 失败' });
+      }
+    }
+
+    await audit(db, ctx, {
+      action: 'offer.batch_create',
+      entityType: 'requisition',
+      entityId: reqRow.id,
+      summary: `在招聘需求「${reqRow.req_no} ${reqRow.title}」下批量发放 Offer ${created.length} 份${body.send ? '（已发出）' : '（草稿）'}${failed.length ? `，失败 ${failed.length} 份` : ''}`,
+      detail: { requisition_id: reqRow.id, req_no: reqRow.req_no, template_id: body.template_id ?? null, created: created.length, failed: failed.length, send: !!body.send },
+    });
+    return { total: ids.length, created, failed };
   });
 }

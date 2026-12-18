@@ -3,7 +3,7 @@ import { NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'reac
 import {
   LayoutDashboard, Building2, Users, ClipboardList, UserSearch, SquareKanban, FileSignature, Rocket,
   BadgeCheck, Settings, Sparkles, Bell, Search, ChevronDown, LogOut, KeyRound, X, Check, Menu, Briefcase,
-  CalendarCheck, Wallet, Target, GraduationCap, UserCircle,
+  CalendarCheck, Wallet, Target, GraduationCap, UserCircle, MessageSquare, Tags,
 } from 'lucide-react';
 import { AuthProvider, useAuth } from './auth';
 import { ToastProvider, Avatar, Button, Field, Input, Modal, useToast, IconButton, Spinner } from './ui';
@@ -25,6 +25,8 @@ import Payroll from './pages/Payroll';
 import Performance from './pages/Performance';
 import Training from './pages/Training';
 import MyWork from './pages/MyWork';
+import Messages from './pages/Messages';
+import CandidateTags from './pages/CandidateTags';
 
 const CRUMBS: Array<[RegExp, string]> = [
   [/^\/dashboard/, '工作台'],
@@ -34,6 +36,7 @@ const CRUMBS: Array<[RegExp, string]> = [
   [/^\/recruiting\/candidates/, '候选人库'],
   [/^\/recruiting\/pipeline/, '招聘看板'],
   [/^\/recruiting\/offers/, 'Offer 管理'],
+  [/^\/recruiting\/tags/, '标签与批量'],
   [/^\/onboarding/, '入职管理'],
   [/^\/approvals/, '审批中心'],
   [/^\/my(\/|$)/, '我的工作台'],
@@ -41,6 +44,7 @@ const CRUMBS: Array<[RegExp, string]> = [
   [/^\/payroll/, '薪酬管理'],
   [/^\/performance/, '绩效管理'],
   [/^\/training/, '培训中心'],
+  [/^\/messages/, '消息中心'],
   [/^\/settings/, '系统设置'],
 ];
 
@@ -56,6 +60,7 @@ function Shell() {
   const [userMenu, setUserMenu] = useState(false);
   const [pwOpen, setPwOpen] = useState(false);
   const [todoCount, setTodoCount] = useState(0);
+  const [msgPending, setMsgPending] = useState(0);
   const [search, setSearch] = useState('');
   const [mobileNav, setMobileNav] = useState(false);
   const notifRef = useRef<HTMLDivElement>(null);
@@ -69,7 +74,19 @@ function Shell() {
     api('/api/approvals/todo').then((r) => setTodoCount(r.total || 0)).catch(() => {});
   }, [can]);
 
+  // 未阅消息数（待发送 + 已发送未读），并入顶栏铃铛展示
+  const loadMsgPending = useCallback(() => {
+    if (!can('message:read')) { setMsgPending(0); return; }
+    api('/api/messages', { query: { page: 1, pageSize: 1 } })
+      .then((r) => {
+        const c = r.counts || {};
+        setMsgPending(Number(c.queued || 0) + Number(c.sent || 0));
+      })
+      .catch(() => {});
+  }, [can]);
+
   useEffect(() => { loadTodo(); }, [loc.pathname, loadTodo]);
+  useEffect(() => { loadMsgPending(); }, [loc.pathname, loadMsgPending]);
 
   useEffect(() => {
     const onClick = (e: MouseEvent) => {
@@ -141,12 +158,14 @@ function Shell() {
     { title: '招聘与入职', items: [
       { to: '/recruiting/requisitions', label: '招聘需求', icon: ClipboardList, show: can('recruiting:read') },
       { to: '/recruiting/candidates', label: '候选人库', icon: UserSearch, show: can('recruiting:read') },
+      { to: '/recruiting/tags', label: '标签与批量', icon: Tags, show: can('recruiting:write') },
       { to: '/recruiting/pipeline', label: '招聘看板', icon: SquareKanban, show: can('recruiting:read') },
       { to: '/recruiting/offers', label: 'Offer 管理', icon: FileSignature, show: can('recruiting:read') || can('offer:write') },
       { to: '/onboarding', label: '入职管理', icon: Rocket, show: can('onboarding:read') },
     ] },
     { title: '流程与协同', items: [
       { to: '/approvals', label: '审批中心', icon: BadgeCheck, show: can('workflow:read'), badge: todoCount },
+      { to: '/messages', label: '消息中心', icon: MessageSquare, show: can('message:read') },
     ] },
     { title: '系统', items: [
       { to: '/settings', label: '系统设置', icon: Settings, show: canSettings },
@@ -204,10 +223,18 @@ function Shell() {
           <div className="topbar-right">
             {canAi && <button className="ai-btn" onClick={() => setAiOpen(true)}><Sparkles size={15} /> AI 助手</button>}
             <div style={{ position: 'relative' }} ref={notifRef}>
-              <button className="top-icon" onClick={openNotifs} title="通知"><Bell size={18} />{unread > 0 && <span className="dot" />}</button>
+              <button className="top-icon" onClick={openNotifs} title={msgPending > 0 ? `通知（待阅消息 ${msgPending} 条）` : '通知'}>
+                <Bell size={18} />
+                {unread > 0 && <span className="dot" />}
+                {msgPending > 0 && (
+                  <span style={{ position: 'absolute', top: -3, right: -4, minWidth: 16, height: 16, padding: '0 4px', borderRadius: 8, background: 'var(--primary)', color: '#fff', fontSize: 10, fontWeight: 600, lineHeight: '16px', textAlign: 'center' }}>
+                    {msgPending > 99 ? '99+' : msgPending}
+                  </span>
+                )}
+              </button>
               {notifOpen && (
                 <div className="notif-panel">
-                  <div className="notif-head"><span>通知 {unread > 0 && <span className="badge badge-red" style={{ marginLeft: 4 }}>{unread} 条未读</span>}</span><button className="btn btn-link btn-sm" onClick={readAll}><Check size={13} /> 全部已读</button></div>
+                  <div className="notif-head"><span>通知 {unread > 0 && <span className="badge badge-red" style={{ marginLeft: 4 }}>{unread} 条未读</span>} {msgPending > 0 && <span className="badge badge-indigo" style={{ marginLeft: 4 }}>待阅消息 {msgPending} 条</span>}</span><button className="btn btn-link btn-sm" onClick={readAll}><Check size={13} /> 全部已读</button></div>
                   {notifLoading ? <Spinner /> : notifs.length === 0 ? <div className="empty" style={{ padding: '26px 10px' }}><p style={{ margin: 0 }}>暂无通知</p></div> : notifs.map((n) => (
                     <div key={n.id} className={`notif-item${n.read_at ? '' : ' unread'}`} onClick={() => clickNotif(n)}>
                       <span className={`notif-dot${n.read_at ? ' read' : ''}`} />
@@ -251,12 +278,14 @@ function Shell() {
             <Route path="/recruiting/candidates" element={<Candidates />} />
             <Route path="/recruiting/pipeline" element={<Pipeline />} />
             <Route path="/recruiting/offers" element={<Offers />} />
+            <Route path="/recruiting/tags" element={<CandidateTags />} />
             <Route path="/onboarding" element={<Onboarding />} />
             <Route path="/approvals" element={<Approvals />} />
             <Route path="/attendance" element={<Attendance />} />
             <Route path="/payroll" element={<Payroll />} />
             <Route path="/performance" element={<Performance />} />
             <Route path="/training" element={<Training />} />
+            <Route path="/messages" element={<Messages />} />
             <Route path="/my" element={<MyWork />} />
             <Route path="/settings" element={<SettingsPage />} />
             <Route path="*" element={<Navigate to="/dashboard" replace />} />

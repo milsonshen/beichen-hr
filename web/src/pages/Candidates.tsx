@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Plus, Search, Pencil, Trash2, MapPin, Mail, Phone, GraduationCap, Briefcase, ChevronRight, UserSearch, RotateCcw } from 'lucide-react';
-import { api, fmtDate, fmtSalaryRange } from '../api';
+import { api, fmtDate, fmtFileSize, fmtSalaryRange } from '../api';
 import { useAuth } from '../auth';
+import CandidateAttachments, { ALLOWED_ATTACHMENT_EXTENSIONS, fileToBase64, validateAttachmentFile } from '../components/CandidateAttachments';
 import {
   PageHeader, Button, Card, Badge, Drawer, Modal, Field, Input, Select, Textarea, Spinner, ErrorState, EmptyState, Pagination, useToast, Desc, Section, Avatar, Tabs,
 } from '../ui';
@@ -41,6 +42,7 @@ export default function Candidates() {
   const [custom, setCustom] = useState<Record<string, any>>({});
   const [saving, setSaving] = useState(false);
   const [confirmDel, setConfirmDel] = useState<any>(null);
+  const [resumeFile, setResumeFile] = useState<File | null>(null);
 
   // 顶部搜索栏会带 ?q= 跳转过来
   useEffect(() => {
@@ -71,7 +73,7 @@ export default function Candidates() {
 
   function openDetail(id: string) { setDetailId(id); setDetail(null); setDetailTab('info'); loadDetail(id); }
 
-  function openCreate() { setEditing(null); setForm({ ...EMPTY }); setCustom({}); setFormOpen(true); }
+  function openCreate() { setEditing(null); setForm({ ...EMPTY }); setCustom({}); setResumeFile(null); setFormOpen(true); }
   function openEdit(c: any) {
     setEditing(c);
     setForm({
@@ -86,6 +88,10 @@ export default function Candidates() {
   async function save() {
     if (!form.name.trim()) { toast.error('请填写候选人姓名'); return; }
     if (form.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(form.email)) { toast.error('邮箱格式不正确'); return; }
+    if (resumeFile) {
+      const invalid = validateAttachmentFile(resumeFile);
+      if (invalid) { toast.error(invalid); return; }
+    }
     const split = (s: string) => s.split(/[、,，;；\s]+/).map((x) => x.trim()).filter(Boolean);
     const body: any = {
       name: form.name.trim(), gender: form.gender || null, email: form.email || null, phone: form.phone || null,
@@ -100,7 +106,22 @@ export default function Candidates() {
     setSaving(true);
     try {
       if (editing) { await api(`/api/candidates/${editing.id}`, { method: 'PATCH', body }); toast.success('候选人信息已更新'); }
-      else { const r = await api('/api/candidates', { method: 'POST', body }); toast.success(`已添加候选人 ${r.name}`); }
+      else {
+        const r = await api('/api/candidates', { method: 'POST', body });
+        toast.success(`已添加候选人 ${r.name}`);
+        if (resumeFile) {
+          try {
+            const data_base64 = await fileToBase64(resumeFile);
+            await api(`/api/candidates/${r.id}/attachments`, {
+              method: 'POST',
+              body: { file_name: resumeFile.name, mime_type: resumeFile.type || undefined, data_base64, kind: 'resume' },
+            });
+            toast.success('简历附件已上传');
+          } catch (e: any) {
+            toast.error(`简历附件上传失败：${e?.message || '请稍后在候选人详情中重新上传'}`);
+          }
+        }
+      }
       setFormOpen(false);
       await load();
       if (detailId) await loadDetail(detailId);
@@ -223,6 +244,16 @@ export default function Candidates() {
           <Field label="技能标签" className="col-span-2" hint="如：Java、PostgreSQL、微服务；AI 简历初筛会据此与岗位要求比对"><Input value={form.skillsText} onChange={(e) => setF('skillsText', e.target.value)} placeholder="用顿号、逗号或空格分隔" /></Field>
           <Field label="人才标签" className="col-span-2" hint="如：可立即到岗、一线大厂背景"><Input value={form.tagsText} onChange={(e) => setF('tagsText', e.target.value)} /></Field>
           <Field label="简历摘要 / 个人优势" className="col-span-2"><Textarea rows={5} value={form.resume_summary} onChange={(e) => setF('resume_summary', e.target.value)} placeholder="概括核心经历、项目成果与擅长领域。AI 简历初筛会从摘要与技能中提取关键词。" /></Field>
+          {!editing && (
+            <Field label="简历附件（可选）" className="col-span-2" hint="支持 PDF / Word / TXT / Markdown / 图片，不超过 5MB；候选人创建成功后自动上传。">
+              <Input
+                type="file"
+                accept={ALLOWED_ATTACHMENT_EXTENSIONS.join(',')}
+                onChange={(e) => setResumeFile(e.target.files?.[0] || null)}
+              />
+              {resumeFile && <div className="text-xs muted" style={{ marginTop: 6 }}>已选择：{resumeFile.name}（{fmtFileSize(resumeFile.size)}）</div>}
+            </Field>
+          )}
           {fields.length > 0 && (
             <div className="col-span-2">
               <div className="field-label" style={{ marginBottom: 8 }}>自定义字段</div>
@@ -275,6 +306,9 @@ export default function Candidates() {
 
             {detailTab === 'info' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                <Section title="简历附件" extra={c.attachment_count ? <span className="text-xs muted">{c.attachment_count} 份</span> : undefined}>
+                  <CandidateAttachments candidateId={c.id} candidateName={c.name} onChanged={() => loadDetail(c.id)} />
+                </Section>
                 <Section title="技能画像">
                   <Card className="card-pad">
                     {(c.skills || []).length ? <div className="chips">{c.skills.map((s: string) => <span key={s} className="tag tag-skill">{s}</span>)}</div> : <span className="muted text-sm">暂未填写技能</span>}

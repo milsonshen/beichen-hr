@@ -2,6 +2,8 @@
 
 一体化人力资源系统（HR SaaS）的可运行 MVP：**P0 多租户平台地基 + P1「招聘 → 面试 → Offer → 入职」全链路 + P2「考勤排班 / 薪酬核算发放 / 绩效 OKR / 培训管理 / 员工自助」**。前端借鉴 Puter「桌面操作系统」的视觉语言（深色侧栏 + 浅色工作区 + 卡片化模块 + 全局 AI 助手），业务与品牌为北辰科技原创。
 
+> **项目共 3 个阶段，没有 P3**：P0 平台地基（多租户 / 组织员工 / 账号角色权限 / 自定义字段 / 审批引擎 / 通知 / 审计 / AI 助手）→ P1 招聘到入职主链路（需求 → 候选人 → 面试 → Offer → 入职）→ P2 员工全生命周期（考勤 / 薪酬 / 绩效 / 培训 / 员工自助）。三个阶段在当前仓库均已实现为可运行、可回归的演示系统；P1 的二次打磨见 §5「P1 打磨回归（2026-12）」。
+
 > 当前版本已在本地完成构建与真实验证：后端 7 项单元测试通过、38 项主链路端到端断言通过、30 项 API 契约检查通过、10 个页面浏览器巡检 0 报错、10 项真实浏览器写操作回归通过；P2 新增 5 个页面全部通过真实浏览器交互巡检（0 控制台错误）+ 8 项培训域 API 回归通过，生产构建（后端 tsc + 前端 vite）0 错误。截图见 [artifacts/screens](artifacts/screens) 与 [qa](qa)。
 
 代码仓库：<https://github.com/milsonshen/beichen-hr> ｜ CI：每次 push 自动执行 `npm ci` → `npm run build` → `npm test`（见 [.github/workflows/ci.yml](.github/workflows/ci.yml)）。
@@ -76,13 +78,15 @@ $env:PORT=3100; $env:PGLITE_DATA_DIR='D:\workspace\beichen-hr\data\qa-isolated';
 
 ### 招聘与入职（P1 主链路）
 1. **招聘需求 `/recruiting/requisitions`**：草稿 → 提交审批 → 招聘中 → 暂停/恢复/关闭/重启；支持编制数、薪资带宽、职级、用人经理、预计到岗日、自定义字段；详情含需求信息、审批流程可视化、候选人进展。
-2. **候选人库 `/recruiting/candidates`**：档案、简历摘要、技能标签、来源渠道、期望薪资、动态自定义字段；从候选人直接投递到招聘需求。
+2. **候选人库 `/recruiting/candidates`**：档案、简历摘要、技能标签、来源渠道、期望薪资、动态自定义字段；从候选人直接投递到招聘需求；**简历附件**（上传/下载/删除，≤5MB，`.txt/.md/.json` 可自动解析出姓名、邮箱、电话、工作年限、学历与技能关键词并回填候选人档案）。
 3. **招聘看板 `/recruiting/pipeline`**：按「已投递 / 筛选中 / 面试中 / Offer 中 / 已录用」分栏，支持筛选、推进阶段、淘汰/放弃（需原因）、安排面试；申请详情抽屉包含候选人信息、面试记录、面评、时间线、Offer 列表。
 4. **面试与评估**：多轮面试（现场/视频/电话）、面试官多选、提交面评（1–5 分 + 推荐结论 + 优势/顾虑）；提交后面试自动完成；仅面试官本人或超管可评。
-5. **Offer 管理 `/recruiting/offers`**：从申请创建 Offer，自动核算年薪 = 月薪 × 薪月数 + 目标奖金；草稿 → 审批 → 发出 → 候选人接受/拒绝 → 撤回；接受后**自动创建入职流程**。
+5. **Offer 管理 `/recruiting/offers`**：从申请创建 Offer，自动核算年薪 = 月薪 × 薪月数 + 目标奖金；草稿 → 审批 → 发出 → 候选人接受/拒绝 → 撤回；接受后**自动创建入职流程**；**Offer 模板库**（薪资结构 + 正文模板 + 有效期）与**批量发放**（选需求 + 多选候选人 + 统一覆盖项，一次生成并发出多份 Offer，单批 ≤ 200 人，失败逐条给出原因）。
 6. **入职管理 `/onboarding`**：Offer 接受自动生成 8 项默认任务（入职材料、背调、合同、IT 账号/设备、培训、社保、试用期目标），也可手动发起、增删任务、勾选完成、取消；进度条实时汇总；**全部完成后一键完成入职** → 自动生成员工档案 + 首条任职记录 + 入职异动事件，并回写招聘需求到岗人数。
 7. **审批中心 `/approvals`**：待我审批 / 我已处理 / 全部审批实例；通过、驳回（必填意见）、转交、加签、撤回；审批流定义可视化配置（节点顺序、审批人类型：用人经理 / 角色 / 指定用户、条件分支）；实例详情展示业务摘要、步骤、任务、流转事件。
 8. **系统设置 `/settings`**：角色与权限（内置 5 个系统角色 + 自定义角色）、账号管理（新增/编辑/启停/重置密码/分配角色）、业务自定义字段（员工/候选人/招聘需求，支持文本、多行、数字、日期、下拉、布尔）、操作审计日志（筛选、搜索、分页）；审批流定义入口。
+9. **标签与批量 `/recruiting/tags`**：候选人标签体系（标签组、颜色、类型：技能 / 来源 / 层级 / 自定义），标签的批量打标与批量摘标，支持按标签筛选候选人；标签与候选人档案、候选人库筛选联动。
+10. **消息中心 `/messages`**：站内 / 邮件 / 短信 / 企业微信四通道的统一投递台账，可按渠道、类别、状态（待发送 / 已发送 / 失败 / 已读）筛选，支持单条与批量发送（候选人不自动建账号，投递记录可查）、失败原因可见、发送统计（渠道分布、类别分布、近 7 日趋势）。
 
 ### 员工服务（P2 业务域）
 
@@ -139,6 +143,7 @@ beichen-hr/
 │  │  │  ├─ validation.ts        # Zod parse 助手
 │  │  │  ├─ password.ts          # scrypt 加盐哈希 + 随机令牌 + SHA-256 令牌摘要
 │  │  │  ├─ permissions.ts       # 权限点全集、5 个内置角色、数据范围等级
+│  │  │  ├─ uploads.ts           # 附件存储：大小/类型校验、落盘路径防越界、SHA-256、简历文本解析
 │  │  │  ├─ workflow.ts          # 审批引擎：启动、条件节点、解析审批人、会签、通过/驳回/转交/加签/撤回
 │  │  │  ├─ p2.ts                # P2 公共计算：北京时间口径、班次时间、工作日、薪资核算（社保/公积金/个税）与角色权限增量同步
 │  │  │  └─ onboarding.ts        # 默认入职任务模板、自动生成 case、进度计算
@@ -147,8 +152,10 @@ beichen-hr/
 │  │     ├─ platform.ts          # 角色、账号、自定义字段、审计、通知
 │  │     ├─ org.ts               # 组织单元树/CRUD/历史、职位 CRUD
 │  │     ├─ employees.ts         # 花名册、详情、增改、任职调整、离职、异动、CSV 导入、元数据
-│  │     ├─ recruiting.ts        # 招聘需求、候选人、应聘申请、面试、面评、时间线
-│  │     ├─ offers.ts            # Offer CRUD、提交审批、发出、候选人回应、撤回
+│  │     ├─ recruiting.ts        # 招聘需求、候选人、应聘申请、面试、面评、时间线、简历附件上传/下载/解析
+│  │     ├─ candidateTags.ts    # 候选人标签组、标签 CRUD、批量打标/摘标、按标签筛选
+│  │     ├─ offers.ts            # Offer CRUD、提交审批、发出、候选人回应、撤回、Offer 模板、批量发放
+│  │     ├─ messaging.ts         # 多通道消息投递台账（站内/邮件/短信/企业微信）、发送、已读、统计
 │  │     ├─ onboarding.ts        # 入职流程、任务、完成入职（生成员工）
 │  │     ├─ workflowRoutes.ts    # 待办/已办/实例、审批动作、审批流定义 CRUD
 │  │     ├─ attendance.ts        # 打卡、我的考勤、排班与班次、请假申请与审批、团队出勤看板
@@ -158,7 +165,7 @@ beichen-hr/
 │  │     ├─ self.ts              # 员工自助聚合：我的工作台 summary
 │  │     ├─ dashboard.ts         # 工作台聚合统计
 │  │     └─ ai.ts                # AI 助手（本地规则引擎）与技能接口
-│  ├─ test/core.test.ts          # node:test 单元测试（日期、密码、权限、审批流定义校验）
+│  ├─ test/                      # node:test 单元测试（core + P1 打磨四个域的用例）
 │  └─ dist/                      # 构建产物（含拷贝的 schema.sql）
 ├─ web/                          # React 19 + TypeScript + Vite 7 + React Router 7 + lucide-react
 │  ├─ src/
@@ -168,7 +175,8 @@ beichen-hr/
 │  │  ├─ constants.ts            # 枚举中文标签、状态色板、头像色板
 │  │  ├─ ui.tsx                  # 设计系统：Button/Input/Select/Textarea/Modal/Drawer/Badge/Card/Tabs/Table/Toast/Empty/Avatar/Field…
 │  │  ├─ styles.css              # 全部设计令牌与样式（Puter 风格深色侧栏 + 浅色工作区，响应式）
-│  │  └─ pages/                  # Login、Dashboard、Org、Employees、Requisitions、Candidates、Pipeline、Offers、Onboarding、Approvals、Settings + Attendance、Payroll、Performance、Training、MyWork
+│  │  ├─ components/CandidateAttachments.tsx  # 简历附件上传/下载/删除组件（前端校验 + 体积限制提示）
+│  │  └─ pages/                  # Login、Dashboard、Org、Employees、Requisitions、Candidates、Pipeline、Offers、Onboarding、Approvals、Settings + Attendance、Payroll、Performance、Training、MyWork + CandidateTags、Messages
 │  ├─ dist/                      # 构建产物，由后端静态托管（同源，无需额外 Web 服务器）
 │  ├─ qa_flows.py                # Playwright 真实浏览器交互巡检（P2 五个页面的弹窗与写操作）
 │  └─ qa_training_detail.py      # 培训课程详情抽屉回归（学员名册列、0 console error）
@@ -178,9 +186,15 @@ beichen-hr/
 │  ├─ ui-probe.py                # Playwright 真实浏览器巡检（10 个页面 + 截图）
 │  ├─ qa-training-api.mjs        # P2 培训域 API 回归（课程详情名册/权限可见性/课时内容/指派 due_date+note+清空）
 │  ├─ qa-cleanup-training.mjs    # 清理 QA 脚本写入的演示库残留
-│  └─ qa-delivery-audit.mjs      # 交付库巡检（QA 残留 / 未终态薪资批次 / 关键表行数）
+│  ├─ qa-delivery-audit.mjs      # 交付库巡检（QA 残留 / 未终态薪资批次 / 关键表行数）
+│  ├─ qa-p1-attachments.mjs / qa_p1_attachments.py   # P1 附件域 API + 浏览器回归
+│  ├─ qa-p1-tags.mjs / qa_p1_tags.py                 # P1 标签域 API + 浏览器回归
+│  ├─ qa-p1-offer-batch.mjs / qa_p1_offer_batch.py   # P1 Offer 模板与批量发放 API + 浏览器回归
+│  └─ qa-p1-messages.mjs / qa_p1_messages.py         # P1 消息触达 API + 浏览器回归
 ├─ docs/p2-frontend-contract.md  # P2 五个页面的统一前端契约（接口、字段、权限、样式约定）
+├─ docs/p1-polish-contract.md    # P1 打磨四域（附件/标签/Offer 批量/消息触达）的接口契约
 ├─ artifacts/screens/            # 各页面截图与巡检报告
+├─ qa/                          # P1 打磨的浏览器回归截图证据
 ├─ data/pglite/                  # 本地演示数据库（运行时生成，已在 .gitignore 中忽略）
 ├─ .github/workflows/ci.yml      # GitHub Actions：安装 → 构建 → 单元测试
 ├─ .env.example / .gitignore / package.json
@@ -201,8 +215,8 @@ beichen-hr/
 
 | 验证项 | 命令 | 结果 |
 | --- | --- | --- |
-| 后端单元测试 | `npm test` | **7 / 7 通过**（日期计算含 PGlite Date 对象、密码哈希、令牌、权限矩阵、审批流定义校验） |
-| 全量构建 | `npm run build` | 后端 tsc + 前端 tsc -b & vite build 成功 |
+| 后端单元测试 | `npm test` | **52 / 52 通过**（日期计算含 PGlite Date 对象、密码哈希、令牌、权限矩阵、审批流定义校验 + P1 打磨四域共 45 条新用例） |
+| 全量构建 | `npm run build` | 后端 tsc + 前端 tsc -b & vite build 成功（1610 模块，CSS 46.82 kB / JS 748.32 kB） |
 | 主链路端到端 | `npm run test:e2e` | **38 项断言全部通过**：4 个角色登录 → 需求创建/提交 → 经理+HR 审批 → 发布 → 候选人建档/投递/筛选/面试/面评 → Offer 创建（年薪 26000×14+60000=424000）/审批/发出/接受 → 入职 8 项任务完成 → 生成员工 EMP-xxxx、任职记录、需求到岗数 +1 → 通知与审计 |
 | 高薪条件分支 | （已并入流程验证） | 年薪 700000 的 Offer 提交后实际任务为「王磊 → 林婉清 → 赵北辰」，三级全部显式通过后 Offer 变为 approved |
 | 浏览器巡检 | `python scripts/test-ui-smoke.py` | 登录后访问 10 个页面：**0 页面异常、0 失败请求、0 控制台错误** |
@@ -218,6 +232,8 @@ beichen-hr/
 | 隔离库全量回归 | `PORT=3100 PGLITE_DATA_DIR=... npm start` 后跑 `test-api-contracts.py` / `test-ui-writes.py` / `e2e.mjs` | API 契约 **30 / 30**、浏览器写操作 **10 / 10**、主链路 e2e **38 项全通过**（独立数据目录，不污染交付库） |
 | 交付库巡检 | `node scripts/qa-delivery-audit.mjs` | 演示库无 QA 残留：薪资批次无未终态、绩效/考勤/培训标题无 QA 文本、8 门课程课时数与名册一致 |
 | 数据重置 | `npm run db:seed` | 成功恢复为干净演示数据（24 名员工 + 示例需求/候选人/Offer/入职/审批） |
+| P1 二次打磨 API 契约回归 | `powershell -File scripts/run-p1-qa.ps1` | **138 条断言全部通过**（简历附件 20、标签与批量 49、Offer 模板与批量发放 36、消息触达 33），每个域跑在独立端口 + 独立 `PGLITE_DATA_DIR`，不污染交付库 |
+| P1 二次打磨浏览器回归 | `python scripts/qa_p1_attachments.py` / `qa_p1_tags.py` / `qa_p1_offer_batch.py` / `qa_p1_messages.py`（`BASE=http://127.0.0.1:3000`） | 四域全绿：附件 **12 / 12**、标签与批量 **26 / 26**、Offer 模板与批量发放 PASS、消息触达 PASS；**0 console error、0 pageerror、0 个 `/api/` 4xx-5xx**、无横向溢出 |
 
 > 说明：`npm run test:e2e` 会向当前数据库写入一条完整的招聘到入职测试数据（含新员工档案），用于验收真实写链路；验收后可停服执行 `npm run db:seed` 恢复干净演示库。当前交付时数据库已重置为初始演示状态。
 >
@@ -243,6 +259,24 @@ beichen-hr/
 - 新增 `scripts/qa_p1_interview_flow.py`：在隔离实例上跑通「安排面试 → 提交面评」写链路——打开候选人详情抽屉 → 选面试官与时间 → 提交（提示「面试已安排，已通知面试官」）→ 切换「面试与评估」页签 → 4 星评分 + 录用建议 + 优势/顾虑 → 提交（提示「面试评估已提交」）→ 评估内容回显，**8 / 8 步骤全通过**。
 - 确认一条产品规则：**提交面试安排会把应聘自动推进到「面试中」阶段**，看板列计数随之变化（筛选中 → 面试中），自动化脚本需按该规则选取目标列。
 
+### P1 二次打磨专项回归（简历附件 / 标签与批量 / Offer 模板与批量发放 / 消息触达）
+
+本轮在 P1 招聘主链路之上又补了四个域，接口契约写在 [`docs/p1-polish-contract.md`](docs/p1-polish-contract.md)：
+
+| 域 | 新增能力 | 关键接口 |
+| --- | --- | --- |
+| 简历附件 | 候选人上传 / 下载 / 删除简历，服务器端解析（txt/md）回填简历摘要与技能标签 | `POST/GET /api/candidates/:id/attachments`、`GET /api/attachments/:id/download`、`POST /api/candidates/:id/attachments/:attachmentId/parse` |
+| 标签与批量 | 标签字典（重名 409、删除同步摘除候选人标签）、按标签取候选人、批量打/移标签、批量推进阶段 / 淘汰 / 投递需求，失败项逐条给出原因 | `GET/POST/PATCH/DELETE /api/candidate-tags`、`GET /api/candidate-tags/:id/candidates`、`POST /api/candidates/bulk` |
+| Offer 模板与批量发放 | Offer 模板 CRUD、`{{姓名}}` 一类占位符渲染、批量生成并发出 Offer，逐条报告成功 / 失败原因 | `GET/POST/PATCH/DELETE /api/offer-templates`、`POST /api/offers/batch` |
+| 消息触达 | 站内消息发送、列表 / 状态筛选、标记已读、未读统计与顶栏角标（权限 `message:read` / `message:write`） | `GET/POST /api/messages`、`POST /api/messages/:id/read`、`GET /api/messages/stats` |
+
+回归方式（全部可复跑）：
+
+- **API 契约**：`scripts/run-p1-qa.ps1` 为四个域各起一个隔离实例（端口 3131-3134 + 独立 `PGLITE_DATA_DIR`），跑完即删数据目录；支持 `-Only attachments|tags|offers|messages` 只跑单域。合计 **138 条断言**（附件 20、标签 49、Offer 36、消息 33），全过。
+- **浏览器**：`scripts/qa_p1_attachments.py`（12/12）、`scripts/qa_p1_tags.py`（26/26）、`scripts/qa_p1_offer_batch.py`、`scripts/qa_p1_messages.py`，均打生产构建 `:3000`，断言 **0 console error / 0 pageerror / 0 个 `/api/` 4xx-5xx / 无横向溢出**；脚本自带数据清理（巡检标签、临时 Offer、巡检消息均已删除）。
+- **静态托管修复**（本轮发现的真实故障）：`@fastify/static` 原为 `wildcard: false`（启动时快照文件列表），前端重新构建后 bundle 文件名哈希变化，旧进程对新 `/assets/*.js` 返回 404 并被 SPA 回退成 `index.html`，浏览器报 `Failed to load module script` → 页面白屏。现改为 `wildcard: true`（请求时读盘），并把「带扩展名且缺失」的路径改为直接返回 404 JSON（不再回退 HTML），`/favicon.ico` 返回 204，另新增 `web/public/favicon.svg`。实测：服务运行中新增静态文件立即 200、`/assets/__nope__.js` → 404 JSON、`/recruiting/tags` → 200 HTML。
+- **批量操作 UX**：批量执行成功后勾选会被清空（避免误操作），操作条上补充了提示文案「每次批量操作完成后会清空勾选，需重新选择」。
+
 ### 手工体验路径（管理员账号一条龙）
 1. 用 `admin@beichen.demo` 登录 → 工作台查看待办与统计。
 2. 招聘需求 → 新建需求（选择用人经理王磊、职位、部门、薪资带宽）→ 提交审批。
@@ -258,8 +292,10 @@ beichen-hr/
 - **范围**：P0 平台地基（组织、员工、账号角色权限、自定义字段、审批引擎、通知、审计、AI 助手）+ P1 招聘到入职 + P2 考勤排班/薪酬核算发放/绩效 OKR/培训/员工自助。P2 已实现的取舍：考勤按「班次 + 打卡记录」建模，未做 GPS/钉钉打卡与法定节假日表（工作日按周一至周五计）；薪酬为单月批次制，不做跨月补发与个税年度汇算；绩效只做目标与 KR 两层，不做 360 评估与强制分布；培训无视频托管与考试模块。
 - **AI 助手**：当前为确定性本地规则引擎，不具备真实大模型的自由生成能力；接入 LLM 只需替换 `server/src/modules/ai.ts` 内的技能实现，接口协议保持不变。
 - **外部 PostgreSQL**：驱动层已支持 `DATABASE_URL`，但本轮未在真实 PostgreSQL 实例上回归；首次切换建议先跑 `npm test` 与 `npm run test:e2e`。
-- **演示账号密码**：`demo1234` 仅用于本地演示，正式部署前请修改全部默认密码并更换 `VITE_*` 以外无前端密钥；当前系统不含邮件/短信发送，通知为站内信。
-- **文件存储**：候选人简历当前为文本摘要字段，未接入附件上传与对象存储。
+- **演示账号密码**：`demo1234` 仅用于本地演示，正式部署前请修改全部默认密码并更换 `VITE_*` 以外无前端密钥；通知为站内信。
+- **消息触达**：消息中心已打通站内 / 邮件 / 短信 / 企业微信四个通道的**统一投递台账**（发送、已读、失败原因、统计齐全），但未配置 `HR_MESSAGE_WEBHOOK_URL` 时走本地模拟通道，不会真实外发短信或邮件；候选人默认无系统账号，站内通道不会生成通知。
+- **文件存储**：候选人简历已支持附件上传 / 下载 / 删除（本地磁盘 `data/uploads/<tenant_id>/`，单文件 ≤ 5MB，按 SHA-256 记指纹）；仅 `.txt/.md/.json` 能自动解析简历要点回填档案，PDF / Word 只存可下载，未接对象存储与病毒扫描。
+- **批量能力**：Offer 批量发放与候选人批量打标均为**整批共用一组参数**（不支持逐人差异化薪资），单批上限 200 人且同步执行；批量创建的 Offer 仍需逐条走审批流，未实现批量审批。
 - **多租户**：所有业务表带 `tenant_id` 并在查询中隔离，演示种子为单租户；尚未提供租户注册/切换的运营后台。
 
 ---

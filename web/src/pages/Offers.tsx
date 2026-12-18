@@ -2,13 +2,14 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Plus, Search, Send, Pencil, Trash2, XCircle, RotateCcw, CheckCircle2, X, ChevronRight, FileSignature, Banknote, CalendarDays, Rocket, Eye,
+  FileText, Briefcase, Users, ChevronLeft, ListChecks,
 } from 'lucide-react';
 import { api, fmtDate, fmtDateTime, fmtMoney, toDateInput } from '../api';
 import { useAuth } from '../auth';
 import {
   PageHeader, Button, Card, Badge, Tabs, Modal, Drawer, Field, Input, Select, Textarea, Spinner, ErrorState, EmptyState, Pagination, useToast, Desc, Section, Avatar,
 } from '../ui';
-import { OFFER_STATUS, EMPLOYMENT_TYPE } from '../constants';
+import { OFFER_STATUS, EMPLOYMENT_TYPE, STAGE_MAP } from '../constants';
 import { WorkflowView } from './Requisitions';
 
 const PAGE_SIZE = 10;
@@ -17,6 +18,19 @@ const EMPTY_OFFER = {
   application_id: '', job_title: '', grade: '', salary_monthly: '', salary_months: 12, bonus_target: '', employment_type: 'full_time',
   probation_months: 3, planned_hire_date: '', location: '', offer_letter: '', expires_at: '',
 };
+
+const EMPTY_TEMPLATE = {
+  id: '', name: '', job_title: '', grade: '', salary_monthly: '', salary_months: 12, bonus_target: '', employment_type: 'full_time',
+  probation_months: 3, location: '', validity_days: 7, body_template: '',
+};
+
+const EMPTY_BATCH = {
+  job_title: '', grade: '', salary_monthly: '', salary_months: '', bonus_target: '', location: '', planned_hire_date: '',
+};
+
+const BATCH_STEPS = ['选择需求与候选人', '模板与覆盖字段', '预览确认', '发放结果'];
+
+const PLACEHOLDER_HINT = '支持占位符：{{姓名}} {{职位}} {{职级}} {{月薪}} {{年薪}} {{入职日期}} {{有效期}} {{公司}}';
 
 export default function Offers() {
   const toast = useToast();
@@ -48,6 +62,27 @@ export default function Offers() {
   const [respondDecision, setRespondDecision] = useState<'accepted' | 'declined'>('accepted');
   const [respondNote, setRespondNote] = useState('');
   const [responding, setResponding] = useState(false);
+
+  /* ---------------- Offer 模板 ---------------- */
+  const [tplOpen, setTplOpen] = useState(false);
+  const [tpls, setTpls] = useState<any[]>([]);
+  const [tplForm, setTplForm] = useState<any>(EMPTY_TEMPLATE);
+  const [tplSaving, setTplSaving] = useState(false);
+  const [tplLoading, setTplLoading] = useState(false);
+
+  /* ---------------- 批量发放 ---------------- */
+  const [batchOpen, setBatchOpen] = useState(false);
+  const [batchStep, setBatchStep] = useState(1);
+  const [batchReqs, setBatchReqs] = useState<any[]>([]);
+  const [batchReqId, setBatchReqId] = useState('');
+  const [batchApps, setBatchApps] = useState<any[]>([]);
+  const [batchAppsLoading, setBatchAppsLoading] = useState(false);
+  const [batchSel, setBatchSel] = useState<string[]>([]);
+  const [batchTplId, setBatchTplId] = useState('');
+  const [batchForm, setBatchForm] = useState<any>(EMPTY_BATCH);
+  const [batchSend, setBatchSend] = useState(false);
+  const [batchSubmitting, setBatchSubmitting] = useState(false);
+  const [batchResult, setBatchResult] = useState<any>(null);
 
   const load = useCallback(async () => {
     setLoading(true); setError('');
@@ -134,6 +169,186 @@ export default function Offers() {
     } catch {}
   }
 
+  /* ---------------- Offer 模板：读写 ---------------- */
+  function toTemplateForm(t: any) {
+    return {
+      ...EMPTY_TEMPLATE, ...t,
+      grade: t.grade || '', location: t.location || '', body_template: t.body_template || '',
+      salary_monthly: t.salary_monthly ?? '', bonus_target: t.bonus_target ?? '',
+      salary_months: t.salary_months || 12, probation_months: t.probation_months ?? 3, validity_days: t.validity_days ?? 7,
+    };
+  }
+
+  const loadTemplates = useCallback(async () => {
+    setTplLoading(true);
+    try {
+      const r = await api('/api/offer-templates');
+      const list = r.items || [];
+      setTpls(list);
+      return list;
+    } catch (e: any) {
+      toast.error(e?.message || '加载 Offer 模板失败');
+      return [];
+    } finally {
+      setTplLoading(false);
+    }
+  }, [toast]);
+
+  async function openTemplates() {
+    setTplOpen(true);
+    const list = await loadTemplates();
+    setTplForm(list[0] ? toTemplateForm(list[0]) : { ...EMPTY_TEMPLATE });
+  }
+
+  function newTemplate() { setTplForm({ ...EMPTY_TEMPLATE }); }
+  function pickTemplate(t: any) { setTplForm(toTemplateForm(t)); }
+  function setTF(k: string, v: any) { setTplForm((p: any) => ({ ...p, [k]: v })); }
+
+  async function saveTemplate() {
+    if (!tplForm.name.trim()) { toast.error('请填写模板名称'); return; }
+    if (!tplForm.job_title.trim()) { toast.error('请填写职位名称'); return; }
+    const body: any = {
+      name: tplForm.name.trim(), job_title: tplForm.job_title.trim(), grade: tplForm.grade || null,
+      salary_monthly: Number(tplForm.salary_monthly || 0), salary_months: Number(tplForm.salary_months || 12),
+      bonus_target: tplForm.bonus_target === '' ? 0 : Number(tplForm.bonus_target), employment_type: tplForm.employment_type,
+      probation_months: Number(tplForm.probation_months ?? 3), location: tplForm.location || null,
+      validity_days: Number(tplForm.validity_days || 7), body_template: tplForm.body_template || null,
+    };
+    setTplSaving(true);
+    try {
+      if (tplForm.id) {
+        await api(`/api/offer-templates/${tplForm.id}`, { method: 'PATCH', body });
+        toast.success('Offer 模板已更新');
+      } else {
+        await api('/api/offer-templates', { method: 'POST', body });
+        toast.success('Offer 模板已创建');
+      }
+      const list = await loadTemplates();
+      const keep = tplForm.id ? list.find((t: any) => t.id === tplForm.id) : list[0];
+      setTplForm(keep ? toTemplateForm(keep) : { ...EMPTY_TEMPLATE });
+    } catch (e: any) {
+      toast.error(e?.message || '保存 Offer 模板失败');
+    } finally {
+      setTplSaving(false);
+    }
+  }
+
+  async function removeTemplate() {
+    const id = tplForm.id;
+    if (!id) return;
+    try {
+      await api(`/api/offer-templates/${id}`, { method: 'DELETE' });
+      toast.success('Offer 模板已删除');
+      const list = await loadTemplates();
+      setTplForm(list[0] ? toTemplateForm(list[0]) : { ...EMPTY_TEMPLATE });
+    } catch (e: any) {
+      toast.error(e?.message || '删除 Offer 模板失败');
+    }
+  }
+
+  /* ---------------- 批量发放 ---------------- */
+  async function loadBatchReqs() {
+    try {
+      const r = await api('/api/requisitions', { query: { pageSize: 200 } });
+      setBatchReqs((r.items || []).filter((x: any) => ['open', 'paused'].includes(x.status)));
+    } catch (e: any) {
+      toast.error(e?.message || '加载招聘需求失败');
+    }
+  }
+
+  async function openBatch() {
+    setBatchOpen(true);
+    setBatchStep(1);
+    setBatchResult(null);
+    setBatchReqId('');
+    setBatchApps([]);
+    setBatchSel([]);
+    setBatchTplId('');
+    setBatchForm({ ...EMPTY_BATCH });
+    setBatchSend(false);
+    await Promise.all([loadTemplates(), loadBatchReqs()]);
+  }
+
+  async function pickBatchReq(id: string) {
+    setBatchReqId(id);
+    setBatchSel([]);
+    setBatchApps([]);
+    if (!id) return;
+    setBatchAppsLoading(true);
+    try {
+      const r = await api(`/api/requisitions/${id}`);
+      setBatchApps((r.applications || []).filter((a: any) => a.status === 'active'));
+    } catch (e: any) {
+      toast.error(e?.message || '加载候选人失败');
+    } finally {
+      setBatchAppsLoading(false);
+    }
+  }
+
+  function toggleCandidate(id: string) {
+    setBatchSel((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
+  }
+  function toggleAllCandidates() {
+    setBatchSel((p) => (p.length === batchApps.length ? [] : batchApps.map((a: any) => a.candidate_id)));
+  }
+
+  function pickBatchTpl(id: string) {
+    setBatchTplId(id);
+    const t = tpls.find((x: any) => x.id === id);
+    if (!t) { setBatchForm({ ...EMPTY_BATCH }); return; }
+    setBatchForm({
+      job_title: t.job_title || '', grade: t.grade || '',
+      salary_monthly: Number(t.salary_monthly || 0) > 0 ? String(t.salary_monthly) : '',
+      salary_months: String(t.salary_months || 12),
+      bonus_target: Number(t.bonus_target || 0) > 0 ? String(t.bonus_target) : '',
+      location: t.location || '', planned_hire_date: '',
+    });
+  }
+  function setBF(k: string, v: any) { setBatchForm((p: any) => ({ ...p, [k]: v })); }
+
+  const batchPreview = useMemo(() => {
+    const t = tpls.find((x: any) => x.id === batchTplId);
+    const jobTitle = batchForm.job_title || t?.job_title || '';
+    const monthly = batchForm.salary_monthly !== '' ? Number(batchForm.salary_monthly) : Number(t?.salary_monthly || 0);
+    const months = batchForm.salary_months !== '' ? Number(batchForm.salary_months) : Number(t?.salary_months || 12);
+    const bonus = batchForm.bonus_target !== '' ? Number(batchForm.bonus_target) : Number(t?.bonus_target || 0);
+    return { jobTitle, monthly, months, bonus, annual: monthly * months + bonus };
+  }, [batchForm, batchTplId, tpls]);
+
+  async function submitBatch() {
+    if (!batchReqId) { toast.error('请选择招聘需求'); return; }
+    if (batchSel.length === 0) { toast.error('请至少选择一位候选人'); return; }
+    const overrides: any = {};
+    if (batchForm.job_title.trim()) overrides.job_title = batchForm.job_title.trim();
+    if (batchForm.grade.trim()) overrides.grade = batchForm.grade.trim();
+    if (batchForm.salary_monthly !== '') overrides.salary_monthly = Number(batchForm.salary_monthly);
+    if (batchForm.salary_months !== '') overrides.salary_months = Number(batchForm.salary_months);
+    if (batchForm.bonus_target !== '') overrides.bonus_target = Number(batchForm.bonus_target);
+    if (batchForm.location.trim()) overrides.location = batchForm.location.trim();
+    if (batchForm.planned_hire_date) overrides.planned_hire_date = batchForm.planned_hire_date;
+    setBatchSubmitting(true);
+    try {
+      const r = await api('/api/offers/batch', {
+        method: 'POST',
+        body: {
+          template_id: batchTplId || null, requisition_id: batchReqId, candidate_ids: batchSel,
+          overrides, send: batchSend,
+        },
+      });
+      setBatchResult(r);
+      setBatchStep(4);
+      const ok = (r.created || []).length;
+      const bad = (r.failed || []).length;
+      if (bad) toast.error(`批量发放完成：成功 ${ok} 条，失败 ${bad} 条`);
+      else toast.success(`已为 ${ok} 位候选人${batchSend ? '发出' : '创建'} Offer`);
+      await load();
+    } catch (e: any) {
+      toast.error(e?.message || '批量发放失败');
+    } finally {
+      setBatchSubmitting(false);
+    }
+  }
+
   function openEdit(o: any) {
     setEditing(o);
     setForm({
@@ -210,7 +425,13 @@ export default function Offers() {
   return (
     <div className="page">
       <PageHeader eyebrow="OFFER MANAGEMENT" title="Offer 管理" desc="从薪酬方案、多级审批到候选人确认，全流程线上闭环；接受 Offer 后自动发起入职流程。"
-        actions={writable ? <Button variant="primary" icon={<Plus size={16} />} onClick={() => openCreate()}>创建 Offer</Button> : undefined} />
+        actions={writable ? (
+          <div className="row gap-8 wrap">
+            <Button variant="secondary" icon={<FileText size={16} />} onClick={openTemplates}>Offer 模板</Button>
+            <Button variant="primary" icon={<Briefcase size={16} />} onClick={openBatch}>批量发放</Button>
+            <Button variant="primary" icon={<Plus size={16} />} onClick={() => openCreate()}>创建 Offer</Button>
+          </div>
+        ) : undefined} />
 
       <div className="filters">
         <div className="search-box"><Search size={15} /><Input placeholder="搜索 Offer 编号、候选人、职位…" value={q} onChange={(e) => setQ(e.target.value)} /></div>
@@ -258,6 +479,284 @@ export default function Offers() {
           </>
         )}
       </Card>
+
+      {/* Offer 模板 */}
+      <Modal open={tplOpen} onClose={() => !tplSaving && setTplOpen(false)} title="Offer 模板" subtitle="维护可复用的 Offer 模板，批量发放时一键套用职位、薪资与正文" width={920}
+        footer={<>
+          <Button onClick={() => setTplOpen(false)} disabled={tplSaving}>关闭</Button>
+          {tplForm.id && <Button variant="danger" icon={<Trash2 size={15} />} onClick={() => setConfirm({ title: '删除 Offer 模板', desc: `确认删除模板「${tplForm.name}」？已生成的 Offer 不受影响。`, danger: true, okText: '确认删除', onOk: removeTemplate })}>删除模板</Button>}
+          <Button variant="primary" loading={tplSaving} onClick={saveTemplate}>{tplForm.id ? '保存修改' : '创建模板'}</Button>
+        </>}>
+        <div style={{ display: 'grid', gridTemplateColumns: '236px 1fr', gap: 20, alignItems: 'start' }}>
+          {/* 左：模板列表 */}
+          <div>
+            <Button size="sm" variant="secondary" icon={<Plus size={14} />} onClick={newTemplate} style={{ width: '100%' }}>新建模板</Button>
+            <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 430, overflowY: 'auto' }}>
+              {tplLoading ? <Spinner label="加载模板…" /> : tpls.length === 0 ? (
+                <EmptyState title="暂无 Offer 模板" desc="新建模板后，批量发放可一键套用职位、薪资与正文。" icon={<FileText size={24} />} />
+              ) : tpls.map((t: any) => (
+                <div key={t.id} role="button" tabIndex={0}
+                  onClick={() => pickTemplate(t)}
+                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pickTemplate(t); } }}
+                  style={{
+                    cursor: 'pointer', padding: '9px 11px', borderRadius: 10,
+                    border: `1px solid ${tplForm.id === t.id ? 'var(--primary)' : 'var(--line)'}`,
+                    background: tplForm.id === t.id ? 'var(--primary-50)' : '#fff',
+                  }}>
+                  <div className="cell-main">{t.name}</div>
+                  <div className="cell-sub">{t.job_title}{t.grade ? ` · ${t.grade}` : ''}</div>
+                  <div className="cell-sub">月薪 ¥{Number(t.salary_monthly || 0).toLocaleString('zh-CN')} · 试用期 {t.probation_months ?? 0} 个月</div>
+                </div>
+              ))}
+            </div>
+          </div>
+          {/* 右：模板表单 */}
+          <div>
+            {tplForm.id ? (
+              <div className="row-between" style={{ marginBottom: 12 }}>
+                <span className="text-sm muted">正在编辑模板 #{String(tplForm.id).slice(0, 8)}</span>
+                <Button size="sm" variant="ghost" onClick={newTemplate}>改为新建</Button>
+              </div>
+            ) : (
+              <div className="note-box blue" style={{ marginBottom: 12 }}>正在新建模板，填写后点击右下角「创建模板」保存。</div>
+            )}
+            <div className="form-grid">
+              <Field label="模板名称" required hint="租户内唯一，重名无法保存">
+                <Input value={tplForm.name} onChange={(e) => setTF('name', e.target.value)} placeholder="如：技术序列 P6 标准 Offer" />
+              </Field>
+              <Field label="职位名称" required>
+                <Input value={tplForm.job_title} onChange={(e) => setTF('job_title', e.target.value)} placeholder="如：高级后端开发工程师" />
+              </Field>
+              <Field label="职级">
+                <Input value={tplForm.grade} onChange={(e) => setTF('grade', e.target.value)} placeholder="如：P6" />
+              </Field>
+              <Field label="工作地点">
+                <Input value={tplForm.location} onChange={(e) => setTF('location', e.target.value)} placeholder="如：上海" />
+              </Field>
+              <Field label="月薪（元）" required hint="批量发放时的默认月薪，可被覆盖">
+                <Input type="number" min={0} step={500} value={tplForm.salary_monthly} onChange={(e) => setTF('salary_monthly', e.target.value)} placeholder="如：30000" />
+              </Field>
+              <Field label="年薪月数" required hint="年薪 = 月薪 × 月数 + 目标奖金">
+                <Select value={String(tplForm.salary_months)} onChange={(e) => setTF('salary_months', e.target.value)}>
+                  {[12, 13, 14, 15, 16, 18, 24].map((n) => <option key={n} value={n}>{n} 个月</option>)}
+                </Select>
+              </Field>
+              <Field label="目标奖金（元）">
+                <Input type="number" min={0} step={1000} value={tplForm.bonus_target} onChange={(e) => setTF('bonus_target', e.target.value)} placeholder="如：60000" />
+              </Field>
+              <Field label="用工类型">
+                <Select value={tplForm.employment_type} onChange={(e) => setTF('employment_type', e.target.value)}>
+                  {Object.entries(EMPLOYMENT_TYPE).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+                </Select>
+              </Field>
+              <Field label="试用期（月）">
+                <Select value={String(tplForm.probation_months)} onChange={(e) => setTF('probation_months', e.target.value)}>
+                  {[0, 1, 2, 3, 4, 6].map((n) => <option key={n} value={n}>{n === 0 ? '无试用期' : `${n} 个月`}</option>)}
+                </Select>
+              </Field>
+              <Field label="Offer 有效期（天）" required hint="发出后自动计算到期时间，取值 1~90 天">
+                <Input type="number" min={1} max={90} value={tplForm.validity_days} onChange={(e) => setTF('validity_days', e.target.value)} />
+              </Field>
+              <Field label="Offer 正文模板" className="col-span-2" hint={PLACEHOLDER_HINT}>
+                <Textarea rows={7} value={tplForm.body_template} onChange={(e) => setTF('body_template', e.target.value)}
+                  placeholder={'{{姓名}}，您好：\n\n我们很高兴地邀请您加入{{公司}}，担任「{{职位}}」一职（职级 {{职级}}），月薪 {{月薪}}，税前年薪约 {{年薪}}。\n\n请于 {{入职日期}} 前确认，Offer 有效期至 {{有效期}}。'} />
+              </Field>
+              <div className="col-span-2">
+                <div className="note-box">正文模板留空时，系统按默认文案自动生成 Offer 信件（同样支持上述占位符）。</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </Modal>
+
+      {/* 批量发放 */}
+      <Modal open={batchOpen} onClose={() => !batchSubmitting && setBatchOpen(false)} title="批量发放 Offer" subtitle="选择招聘需求与候选人，套用模板一次性生成 Offer" width={960}
+        footer={batchStep === 4 ? (
+          <>
+            <Button onClick={() => setBatchOpen(false)}>完成</Button>
+            <Button variant="secondary" onClick={() => { setBatchStep(1); setBatchResult(null); setBatchSel([]); }}>再发一批</Button>
+          </>
+        ) : (
+          <>
+            {batchStep > 1 && <Button icon={<ChevronLeft size={15} />} onClick={() => setBatchStep((s) => s - 1)} disabled={batchSubmitting}>上一步</Button>}
+            {batchStep < 3
+              ? <Button variant="primary" onClick={() => setBatchStep((s) => s + 1)} disabled={batchStep === 1 && (!batchReqId || batchSel.length === 0)}>下一步</Button>
+              : <Button variant="primary" icon={<Send size={15} />} loading={batchSubmitting} onClick={submitBatch}>{batchSend ? '确认并发出' : '确认创建'}</Button>}
+          </>
+        )}>
+        <div className="row gap-4 wrap" style={{ marginBottom: 16 }}>
+          {BATCH_STEPS.map((s, i) => (
+            <span key={s} className="tag" style={{
+              background: batchStep === i + 1 ? 'var(--primary)' : undefined,
+              color: batchStep === i + 1 ? '#fff' : undefined,
+              border: 'none',
+            }}>{i + 1}. {s}</span>
+          ))}
+        </div>
+
+        {batchStep === 1 && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <Field label="招聘需求" required hint="仅列出招聘中 / 已暂停的招聘需求">
+              <Select value={batchReqId} onChange={(e) => pickBatchReq(e.target.value)}>
+                <option value="">请选择招聘需求</option>
+                {batchReqs.map((r: any) => <option key={r.id} value={r.id}>{r.req_no} · {r.title}（{r.org_name || '—'}）</option>)}
+              </Select>
+            </Field>
+            {batchReqId && (batchAppsLoading ? <Spinner label="正在加载候选人…" /> : batchApps.length === 0 ? (
+              <EmptyState title="该需求下暂无可发放的候选人" desc="只有应聘进行中（active）的候选人才能生成 Offer。" icon={<Users size={24} />} />
+            ) : (
+              <>
+                <div className="bulk-bar">
+                  <ListChecks size={15} />
+                  <span>已选 <b>{batchSel.length}</b> / {batchApps.length} 位候选人</span>
+                  <div className="grow" />
+                  <Button size="sm" variant="secondary" onClick={toggleAllCandidates}>{batchSel.length === batchApps.length ? '取消全选' : '全选'}</Button>
+                </div>
+                <div className="table-wrap" style={{ maxHeight: 320, overflowY: 'auto' }}>
+                  <table className="table table-compact">
+                    <thead>
+                      <tr><th style={{ width: 36 }}><input type="checkbox" checked={batchSel.length === batchApps.length && batchApps.length > 0} onChange={toggleAllCandidates} aria-label="全选候选人" /></th><th>候选人</th><th>当前职位 / 公司</th><th>年限</th><th>期望月薪</th><th>阶段</th></tr>
+                    </thead>
+                    <tbody>
+                      {batchApps.map((a: any) => (
+                        <tr key={a.id}>
+                          <td><input type="checkbox" checked={batchSel.includes(a.candidate_id)} onChange={() => toggleCandidate(a.candidate_id)} aria-label={`选择 ${a.candidate_name}`} /></td>
+                          <td>
+                            <div className="user-cell">
+                              <Avatar name={a.candidate_name} color={a.avatar_color} size={28} />
+                              <div><div className="cell-main">{a.candidate_name}</div><div className="cell-sub">{a.email || a.phone || '—'}</div></div>
+                            </div>
+                          </td>
+                          <td><div className="cell-main">{a.current_title || '—'}</div><div className="cell-sub">{a.current_company || '—'}</div></td>
+                          <td>{a.years_experience != null ? `${a.years_experience} 年` : '—'}</td>
+                          <td>{a.expected_salary ? `¥${Number(a.expected_salary).toLocaleString('zh-CN')}` : '—'}</td>
+                          <td><Badge tone={STAGE_MAP[a.stage]?.tone || 'gray'}>{STAGE_MAP[a.stage]?.label || a.stage}</Badge></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            ))}
+          </div>
+        )}
+
+        {batchStep === 2 && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <Field label="Offer 模板" hint="可选：模板提供职位、薪资、试用期与有效期的默认值">
+              <Select value={batchTplId} onChange={(e) => pickBatchTpl(e.target.value)}>
+                <option value="">不使用模板（按招聘需求信息生成）</option>
+                {tpls.map((t: any) => <option key={t.id} value={t.id}>{t.name} · {t.job_title} · 月薪 ¥{Number(t.salary_monthly || 0).toLocaleString('zh-CN')}</option>)}
+              </Select>
+            </Field>
+            {batchTplId && (() => {
+              const t = tpls.find((x: any) => x.id === batchTplId);
+              if (!t) return null;
+              return (
+                <div className="note-box blue">
+                  模板「{t.name}」：职位 {t.job_title}，月薪 ¥{Number(t.salary_monthly || 0).toLocaleString('zh-CN')}，试用期 {t.probation_months ?? 0} 个月，有效期 {t.validity_days ?? 7} 天。下方留空的字段沿用模板或招聘需求的值。
+                </div>
+              );
+            })()}
+            <div className="form-grid">
+              <Field label="职位名称" hint="留空则使用模板 / 招聘需求的职位">
+                <Input value={batchForm.job_title} onChange={(e) => setBF('job_title', e.target.value)} placeholder="如：高级后端开发工程师" />
+              </Field>
+              <Field label="职级" hint="留空则使用模板的职级">
+                <Input value={batchForm.grade} onChange={(e) => setBF('grade', e.target.value)} placeholder="如：P6" />
+              </Field>
+              <Field label="月薪（元）" hint="留空则使用模板月薪；模板未填时取需求薪资区间中值">
+                <Input type="number" min={0} step={500} value={batchForm.salary_monthly} onChange={(e) => setBF('salary_monthly', e.target.value)} placeholder="如：30000" />
+              </Field>
+              <Field label="年薪月数" hint="留空则使用模板的月数">
+                <Select value={String(batchForm.salary_months)} onChange={(e) => setBF('salary_months', e.target.value)}>
+                  <option value="">默认（{tpls.find((x: any) => x.id === batchTplId)?.salary_months || 12} 个月）</option>
+                  {[12, 13, 14, 15, 16, 18, 24].map((n) => <option key={n} value={n}>{n} 个月</option>)}
+                </Select>
+              </Field>
+              <Field label="目标奖金（元）" hint="留空则使用模板的奖金">
+                <Input type="number" min={0} step={1000} value={batchForm.bonus_target} onChange={(e) => setBF('bonus_target', e.target.value)} placeholder="如：60000" />
+              </Field>
+              <Field label="工作地点" hint="留空则使用模板 / 需求的工作地点">
+                <Input value={batchForm.location} onChange={(e) => setBF('location', e.target.value)} placeholder="如：上海" />
+              </Field>
+              <Field label="预计入职日期" className="col-span-2" hint="留空则使用需求的期望入职日期（无则默认今天 + 30 天）">
+                <Input type="date" value={batchForm.planned_hire_date} onChange={(e) => setBF('planned_hire_date', e.target.value)} />
+              </Field>
+            </div>
+          </div>
+        )}
+
+        {batchStep === 3 && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <div className="note-box indigo">
+              将为 <b>{batchSel.length}</b> 位候选人生成 Offer：职位「{batchPreview.jobTitle || '（按招聘需求）'}」，月薪 ¥{Number(batchPreview.monthly || 0).toLocaleString('zh-CN')}，预计年薪 {fmtMoney(batchPreview.annual)}。{batchSend ? '创建后将立即发出（状态：已发出），并记录一条邮件投递日志。' : '创建后为草稿状态，可逐条走审批流程。'}
+            </div>
+            <div className="table-wrap" style={{ maxHeight: 260, overflowY: 'auto' }}>
+              <table className="table table-compact">
+                <thead><tr><th>候选人</th><th>当前职位</th><th>生成职位</th><th>月薪</th><th>预计年薪</th><th>初始状态</th></tr></thead>
+                <tbody>
+                  {batchApps.filter((a: any) => batchSel.includes(a.candidate_id)).map((a: any) => (
+                    <tr key={a.id}>
+                      <td><div className="cell-main">{a.candidate_name}</div><div className="cell-sub">{a.current_company || '—'}</div></td>
+                      <td>{a.current_title || '—'}</td>
+                      <td>{batchPreview.jobTitle || '—'}</td>
+                      <td>¥{Number(batchPreview.monthly || 0).toLocaleString('zh-CN')}</td>
+                      <td className="strong">{fmtMoney(batchPreview.annual)}</td>
+                      <td><Badge tone={batchSend ? 'indigo' : 'gray'}>{batchSend ? '将直接发出' : '将保存为草稿'}</Badge></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <label className="row gap-4 text-sm" style={{ cursor: 'pointer' }}>
+              <input type="checkbox" checked={batchSend} onChange={(e) => setBatchSend(e.target.checked)} />
+              创建后立即发放（跳过审批流程，直接发送给候选人并记录投递日志）
+            </label>
+          </div>
+        )}
+
+        {batchStep === 4 && batchResult && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <div className={`note-box ${(batchResult.failed || []).length ? 'amber' : 'green'}`}>
+              批量发放完成：成功 <b>{(batchResult.created || []).length}</b> 条，失败 <b>{(batchResult.failed || []).length}</b> 条，共处理 {batchResult.total} 位候选人。
+            </div>
+            {(batchResult.created || []).length > 0 && (
+              <div className="table-wrap" style={{ maxHeight: 220, overflowY: 'auto' }}>
+                <table className="table table-compact">
+                  <thead><tr><th>Offer 编号</th><th>候选人</th><th>职位</th><th>年薪</th><th>状态</th></tr></thead>
+                  <tbody>
+                    {batchResult.created.map((o: any) => (
+                      <tr key={o.id} className="clickable" onClick={() => { setBatchOpen(false); openDetail(o.id); }}>
+                        <td className="mono">{o.offer_no}</td>
+                        <td>{o.candidate_name || '—'}</td>
+                        <td>{o.job_title}</td>
+                        <td>{fmtMoney(o.annual_salary)}</td>
+                        <td><Badge tone={(OFFER_STATUS[o.status] || {}).tone || 'gray'} dot>{(OFFER_STATUS[o.status] || {}).label || o.status}</Badge></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {(batchResult.failed || []).length > 0 && (
+              <div>
+                <div className="panel-title">失败明细</div>
+                <div className="table-wrap">
+                  <table className="table table-compact">
+                    <thead><tr><th>候选人</th><th style={{ width: '55%' }}>失败原因</th></tr></thead>
+                    <tbody>
+                      {batchResult.failed.map((f: any) => (
+                        <tr key={f.candidate_id}><td>{f.name}</td><td className="text-red">{f.message}</td></tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </Modal>
 
       {/* 创建 / 编辑 Offer */}
       <Modal open={formOpen} onClose={() => !saving && setFormOpen(false)} title={editing ? '编辑 Offer' : '创建 Offer'} subtitle={editing ? `${editing.offer_no} · ${editing.candidate_name}` : '仅处于「面试中 / Offer 中」且应聘进行中的候选人可创建 Offer'} width={820}

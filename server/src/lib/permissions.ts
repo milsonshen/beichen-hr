@@ -16,6 +16,7 @@ export const ALL_PERMISSIONS = [
   'payroll:view', 'payroll:manage',
   'performance:read', 'performance:manage',
   'training:read', 'training:manage',
+  'message:read', 'message:write',
 ] as const;
 
 export type Permission = (typeof ALL_PERMISSIONS)[number];
@@ -43,6 +44,7 @@ export const ROLE_SEEDS: RoleSeed[] = [
       'attendance:read', 'attendance:manage', 'attendance:approve',
       'payroll:view', 'payroll:manage', 'performance:read', 'performance:manage',
       'training:read', 'training:manage',
+      'message:read', 'message:write',
     ],
   },
   {
@@ -52,6 +54,7 @@ export const ROLE_SEEDS: RoleSeed[] = [
       'recruiting:read', 'recruiting:write', 'offer:write', 'onboarding:read', 'onboarding:write',
       'custom_field:read', 'workflow:read', 'ai:use',
       'attendance:read', 'payroll:view', 'performance:read', 'training:read',
+      'message:read', 'message:write',
     ],
   },
   {
